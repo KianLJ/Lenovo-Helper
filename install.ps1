@@ -24,7 +24,7 @@ if (-not $admin) {
 Get-Process $name -ErrorAction SilentlyContinue | Stop-Process -Force
 Get-Process $name -ErrorAction SilentlyContinue | Wait-Process -Timeout 10
 if (Get-ScheduledTask $name -ErrorAction SilentlyContinue) { Unregister-ScheduledTask $name -Confirm:$false }
-if (Test-Path $target) { Remove-Item $target -Recurse -Force }
+foreach ($folder in $target, "$target.new", "$target.old") { if (Test-Path $folder) { Remove-Item $folder -Recurse -Force } }
 if ($Uninstall) { return }
 
 if (-not (Test-Path "$build\$name.exe")) { throw 'Run this without admin rights first, so it can build the app.' }

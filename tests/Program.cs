@@ -100,8 +100,39 @@ static class Tests
 
         var history = LaptopHistory("""<R xmlns="x"><HistoryEntry LocalStartDate="2025-10-20T01:38:00" FullChargeCapacity="58079"/><HistoryEntry LocalStartDate="2025-10-27T01:38:00" FullChargeCapacity="0"/></R>""");
         Check(history is [{ Date: "2025-10-20", Full: 58.079 }], "battery history skips empty entries");
+        UpdateRules();
         HeatRules();
         SamplerRules();
+    }
+
+    static void UpdateRules()
+    {
+        static string Json(string tag, string url, string digest) => $$"""{"tag_name":"{{tag}}","assets":[{"name":"LenovoHelper.zip","browser_download_url":"{{url}}","digest":"{{digest}}"}]}""";
+        const string good = "https://github.com/KianLJ/Lenovo-Helper/releases/download/v1.2.0/LenovoHelper.zip";
+        var now = new Version(1, 1, 9);
+        Check(Updater.Parse(Json("v1.2.0", good, "sha256:ab"), now) == new Release(new Version(1, 2, 0), good, "ab"), "a newer release is offered");
+        Check(Updater.Parse(Json("v1.1.9", good, "sha256:ab"), now) is null && Updater.Parse(Json("v1.0.0", good, "sha256:ab"), now) is null, "the same or an older release is ignored");
+        Check(Updater.Parse(Json("v1.2.0", "https://example.com/x.zip", "sha256:ab"), now) is null, "a download from anywhere else is refused");
+        Check(Updater.Parse(Json("v1.2.0", good, ""), now) is null, "a release without a checksum is refused");
+
+        var root = Path.Combine(Path.GetTempPath(), $"lenovo-helper-test-{Guid.NewGuid():N}");
+        string target = Path.Combine(root, "app"), source = Path.Combine(root, "new"), backup = Path.Combine(root, "old");
+        string Content() => string.Join(",", Directory.EnumerateFiles(target, "*", SearchOption.AllDirectories).Select(f => Path.GetFileName(f) + "=" + File.ReadAllText(f)).Order());
+        try
+        {
+            Directory.CreateDirectory(target);
+            Directory.CreateDirectory(Path.Combine(source, "sub"));
+            File.WriteAllText(Path.Combine(target, "a"), "1");
+            File.WriteAllText(Path.Combine(target, "gone"), "1");
+            File.WriteAllText(Path.Combine(source, "a"), "2");
+            File.WriteAllText(Path.Combine(source, "sub", "b"), "2");
+            Check(Updater.Swap(target, source, backup) && Content() == "a=2,b=2", "an update replaces every file");
+            Updater.Restore(target, backup);
+            Check(Content() == "a=1,gone=1", "the old version can be put back");
+            using (File.Open(Path.Combine(source, "sub", "b"), FileMode.Open, FileAccess.Read, FileShare.None))
+                Check(!Updater.Swap(target, source, backup) && Content() == "a=1,gone=1", "a failed copy leaves the old version in place");
+        }
+        finally { Directory.Delete(root, true); }
     }
 
     static void HeatRules()
@@ -166,7 +197,7 @@ static class Tests
             Shot(new PanelForm(theme, controller, laptop, sampler), $"{folder}/panel-{name}.png");
             Shot(new DashboardForm(theme, controller, laptop, sampler, recorder), $"{folder}/dashboard-{name}.png");
             Shot(new KeybindsForm(theme, settings, new Hotkeys(settings, 0)), $"{folder}/keybinds-{name}.png");
-            Shot(new AdvancedForm(theme, controller, settings, recorder), $"{folder}/advanced-{name}.png");
+            Shot(new AdvancedForm(theme, controller, settings, recorder, () => Task.FromResult("")), $"{folder}/advanced-{name}.png");
         }
     }
 

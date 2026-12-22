@@ -29,7 +29,7 @@ sealed class Settings
         [HotAction.ToggleChargeLimit] = CtrlAlt | Keys.C,
     };
 
-    sealed record Stored(bool ChargeToFullOnce, Dictionary<string, int>? Hotkeys, bool AutoSwitch = false, Profile? OnMains = null, Profile? OnBattery = null, bool History = false, bool HeatAlerts = false);
+    sealed record Stored(bool ChargeToFullOnce, Dictionary<string, int>? Hotkeys, bool AutoSwitch = false, Profile? OnMains = null, Profile? OnBattery = null, bool History = false, bool HeatAlerts = false, bool AutoUpdate = true, string? SkippedVersion = null);
 
     readonly string _path;
 
@@ -43,6 +43,9 @@ sealed class Settings
     public Profile OnBattery { get; set; } = new(PowerMode.Quiet, 60);
     public bool History { get; set; }
     public bool HeatAlerts { get; set; }
+    public bool AutoUpdate { get; set; } = true;
+    /// <summary>A version that failed to install, so it isn't tried again and again.</summary>
+    public string? SkippedVersion { get; set; }
 
     public Settings(string path)
     {
@@ -52,7 +55,7 @@ sealed class Settings
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return; }
         if (stored is null) return;
         ChargeToFullOnce = stored.ChargeToFullOnce;
-        (AutoSwitch, History, HeatAlerts) = (stored.AutoSwitch, stored.History, stored.HeatAlerts);
+        (AutoSwitch, History, HeatAlerts, AutoUpdate, SkippedVersion) = (stored.AutoSwitch, stored.History, stored.HeatAlerts, stored.AutoUpdate, stored.SkippedVersion);
         if (stored.OnMains is { IsValid: true } mains) OnMains = mains;
         if (stored.OnBattery is { IsValid: true } battery) OnBattery = battery;
         foreach (var action in Enum.GetValues<HotAction>())
@@ -63,7 +66,7 @@ sealed class Settings
     public void Save()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        var json = JsonSerializer.Serialize(new Stored(ChargeToFullOnce, Hotkeys.ToDictionary(h => h.Key.ToString(), h => (int)h.Value), AutoSwitch, OnMains, OnBattery, History, HeatAlerts));
+        var json = JsonSerializer.Serialize(new Stored(ChargeToFullOnce, Hotkeys.ToDictionary(h => h.Key.ToString(), h => (int)h.Value), AutoSwitch, OnMains, OnBattery, History, HeatAlerts, AutoUpdate, SkippedVersion));
         File.WriteAllText(_path + ".tmp", json);
         File.Move(_path + ".tmp", _path, true);
     }

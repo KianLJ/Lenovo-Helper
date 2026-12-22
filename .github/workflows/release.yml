@@ -1,0 +1,38 @@
+name: Test and release
+
+# Publishes a release when the version in App.csproj is new. Installed copies then update themselves.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Test
+        run: |
+          dotnet run --project tests -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = ([xml](Get-Content src/App/App.csproj)).Project.PropertyGroup.Version
+          $existing = gh release list --limit 1000 --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list releases' }
+          if (@($existing) -contains "v$version") { "v$version is already released"; exit 0 }
+          dotnet publish src/App -c Release -o out
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          Compress-Archive out/* LenovoHelper.zip
+          gh release create "v$version" LenovoHelper.zip --target $env:GITHUB_SHA --title "Lenovo Helper $version" --generate-notes
+          if ($LASTEXITCODE -ne 0) { throw 'Release failed' }

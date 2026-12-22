@@ -56,6 +56,10 @@ sealed class TrayApp : ApplicationContext
     readonly System.Windows.Forms.Timer _gpuCheck = new() { Interval = GpuCheckDelayMs };
     readonly System.Windows.Forms.Timer _chargeCheck = new() { Interval = ChargeSettleMs };
     bool _wasChargingToFull;
+    const int FirstUpdateCheckMs = 60_000, UpdateCheckMs = 24 * 3_600_000, UpdateRetryMs = 6 * 3_600_000, InstallRetryMs = 30_000;
+    readonly System.Windows.Forms.Timer _update = new() { Interval = FirstUpdateCheckMs };
+    Release? _ready;
+    bool _checking;
     PanelForm? _panel;
     DashboardForm? _dashboard;
     KeybindsForm? _keybinds;
@@ -106,6 +110,8 @@ sealed class TrayApp : ApplicationContext
         _batteryNotice = RegisterPowerSettingNotification(_listener.Handle, BatteryPercentage, 0);
         _recorder.TooHot += text => _icon.ShowBalloonTip(8000, "Running hot", text, ToolTipIcon.None);
         _recorder.Update();
+        _update.Tick += (_, _) => OnUpdateTimer();
+        if (Updater.IsInstalled) _update.Start();
         UpdateIcon();
         FinishFullCharge();
     }
@@ -197,11 +203,81 @@ sealed class TrayApp : ApplicationContext
     {
         if (_advanced is null)
         {
-            _advanced = new AdvancedForm(Theme.Current(), _controller, _settings, _recorder);
+            _advanced = new AdvancedForm(Theme.Current(), _controller, _settings, _recorder, () => CheckForUpdate(asked: true));
             _advanced.FormClosed += (_, _) => _advanced = null;
             _advanced.Show();
         }
         _advanced.Activate();
+    }
+
+    public void ReportUpdate(string[] args)
+    {
+        if (args is ["--updated"])
+            _icon.ShowBalloonTip(5000, "Lenovo Helper was updated", $"Now running version {Updater.Current}.", ToolTipIcon.None);
+        if (args is not ["--update-failed", var version]) return;
+        _settings.SkippedVersion = version;
+        try { _settings.Save(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { _update.Stop(); }
+        _icon.ShowBalloonTip(8000, "The update didn't work", $"Version {version} couldn't start, so version {Updater.Current} was put back.", ToolTipIcon.None);
+    }
+
+    async void OnUpdateTimer()
+    {
+        _update.Stop();
+        if (_ready is not null) { InstallWhenClosed(); return; }
+        await Task.Run(Updater.CleanUp);
+        if (_settings.AutoUpdate) await CheckForUpdate(asked: false);
+        else { _update.Interval = UpdateCheckMs; _update.Start(); }
+    }
+
+    /// <param name="asked">The person pressed the button, so a version that failed before gets another try.</param>
+    async Task<string> CheckForUpdate(bool asked)
+    {
+        if (!Updater.IsInstalled) return "Updates only work in the installed app";
+        if (_ready is not null) return $"Version {_ready.Version} is ready. Close all app windows to install it";
+        if (_checking) return "Already checking";
+        _checking = true;
+        _update.Stop();
+        _update.Interval = UpdateCheckMs;
+        try
+        {
+            var release = await Task.Run(Updater.Check);
+            if (release is null || !asked && release.Version.ToString() == _settings.SkippedVersion) return "This is the newest version";
+            await Task.Run(() => Updater.Download(release));
+            _ready = release;
+            _update.Interval = asked ? 5000 : 1000;
+            return $"Version {release.Version} is ready. Close all app windows to install it";
+        }
+        // Being offline or a bad download must never stop the app itself.
+        catch (Exception e)
+        {
+            _update.Interval = UpdateRetryMs;
+            return $"Couldn't update: {e.Message}";
+        }
+        finally
+        {
+            _checking = false;
+            _update.Start();
+        }
+    }
+
+    void InstallWhenClosed()
+    {
+        if (_panel is not null || _dashboard is not null || _keybinds is not null || _advanced is not null)
+        {
+            _update.Interval = InstallRetryMs;
+            _update.Start();
+            return;
+        }
+        try { Updater.StartInstall(); }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            _ready = null;
+            _update.Interval = UpdateRetryMs;
+            _update.Start();
+            return;
+        }
+        ExitThread();
     }
 
     // The firmware can change mode by itself when the charger moves, so this waits and goes last.
@@ -266,6 +342,7 @@ sealed class TrayApp : ApplicationContext
             _gpuCheck.Dispose();
             _chargeCheck.Dispose();
             _recorder.Dispose();
+            _update.Dispose();
             _hotkeys.Unregister();
             if (_batteryNotice != 0) UnregisterPowerSettingNotification(_batteryNotice);
             _icon.Visible = false;

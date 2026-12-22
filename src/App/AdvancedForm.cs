@@ -19,7 +19,7 @@ sealed class AdvancedForm : Form
     GpuMode? _gpuMode;
     int _y;
 
-    public AdvancedForm(Theme theme, Controller controller, Settings settings, Recorder recorder)
+    public AdvancedForm(Theme theme, Controller controller, Settings settings, Recorder recorder, Func<Task<string>> checkForUpdate)
     {
         (_theme, _controller, _settings, _recorder) = (theme, controller, settings, recorder);
         Text = "Advanced";
@@ -55,12 +55,25 @@ sealed class AdvancedForm : Form
         Toggle("Warn me about high temperatures", settings.HeatAlerts, on => { settings.HeatAlerts = on; recorder.Update(); Saved(); }, instant: true);
         Note($"One reading a minute while either is on. Warns after {Recorder.HotReadings} at {Recorder.HotCpu} °C (CPU) or {Recorder.HotGpu} °C (GPU).");
 
+        Heading("Updates");
+        Toggle("Install updates automatically", settings.AutoUpdate, on => { settings.AutoUpdate = on; Saved(); }, instant: true);
+        Note($"This is version {Updater.Current}. Checks GitHub once a day, and installs when no app window is open.");
+
         _y += S(10);
         var restore = Style.Button(theme, "Restore defaults");
         restore.Bounds = new Rectangle(S(20), _y, S(150), S(34));
         restore.Click += (_, _) => Do(controller.RestoreDefaults());
         Controls.Add(restore);
-        _status = new Label { Bounds = new Rectangle(S(182), _y, S(ContentWidth - 162), S(34)), ForeColor = theme.Muted, Font = Style.Small, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
+        var update = Style.Button(theme, "Check for updates");
+        update.Bounds = new Rectangle(S(178), _y, S(150), S(34));
+        update.Click += async (_, _) =>
+        {
+            _status!.Text = "Checking…";
+            var result = await checkForUpdate();
+            if (!IsDisposed) _status.Text = result;
+        };
+        Controls.Add(update);
+        _status = new Label { Bounds = new Rectangle(S(340), _y - S(4), S(ContentWidth - 320), S(44)), ForeColor = theme.Muted, Font = Style.Small, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
         Controls.Add(_status);
         ClientSize = new Size(S(ContentWidth + 40), _y + S(50));
         controller.Changed += OnChanged;

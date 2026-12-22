@@ -14,6 +14,12 @@ Needs Windows 11, the .NET 10 SDK or newer, and admin rights (Lenovo's controls 
 - Install, and start at sign-in: `./install.ps1`
 - Remove: `./install.ps1 -Uninstall`
 
+## Updates
+
+The installed app checks this repo's releases shortly after it starts and then once a day. It installs a newer version by itself when none of its windows are open, and puts the old one back if the new one can't start. Turn this off under Advanced.
+
+To publish an update, raise `Version` in `src/App/App.csproj` and push to `main`. GitHub runs the tests, then builds and publishes the release.
+
 ## Test
 
 `dotnet run --project tests` runs the logic tests against a fake laptop. No test changes a hardware setting.
