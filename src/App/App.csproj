@@ -10,9 +10,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
+    <!-- Both programs get a generated ApplicationConfiguration, and each uses its own. -->
+    <NoWarn>$(NoWarn);CS0436</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Hardware\Hardware.csproj" />
+    <ProjectReference Include="..\Taskbar\Taskbar.csproj" />
     <InternalsVisibleTo Include="Tests" />
   </ItemGroup>
 </Project>

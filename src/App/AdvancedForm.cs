@@ -16,12 +16,12 @@ sealed class AdvancedForm : Form
     readonly Label _status, _gpuNote;
     readonly Choice<GpuMode> _gpu;
     readonly Choice<KeyboardLight> _light;
-    readonly CheckBox _keyLock;
+    readonly CheckBox _keyLock, _taskbar;
     readonly List<Action<int[]>> _rateRows = [];
     GpuMode? _gpuMode;
     int _y;
 
-    public AdvancedForm(Theme theme, Controller controller, Settings settings, Recorder recorder, Func<Task<string>> checkForUpdate)
+    public AdvancedForm(Theme theme, Controller controller, Settings settings, Recorder recorder, Func<Task<string>> checkForUpdate, Func<bool, string?> setTaskbar)
     {
         (_theme, _controller, _settings, _recorder) = (theme, controller, settings, recorder);
         Text = "Advanced";
@@ -67,6 +67,15 @@ sealed class AdvancedForm : Form
         Toggle("Keep one hour of history", settings.History, on => { settings.History = on; recorder.Update(); Saved(); }, instant: true);
         Toggle("Warn me about high temperatures", settings.HeatAlerts, on => { settings.HeatAlerts = on; recorder.Update(); Saved(); }, instant: true);
         Note($"One reading a minute while either is on. Warns after {Recorder.HotReadings} at {Recorder.HotCpu} °C (CPU) or {Recorder.HotGpu} °C (GPU).");
+
+        Heading("Taskbar");
+        _taskbar = Toggle("Use Lenovo Helper's own taskbar", settings.Taskbar, on =>
+        {
+            var problem = setTaskbar(on);
+            ShowTaskbar(settings.Taskbar);
+            _status!.Text = problem ?? (on ? "Taskbar on" : "The Windows taskbar is back");
+        });
+        Note("Its arrow opens the tray icons. Right-click the bar to turn it off.");
 
         Heading("Updates");
         Toggle("Install updates automatically", settings.AutoUpdate, on => { settings.AutoUpdate = on; Saved(); }, instant: true);
@@ -173,6 +182,8 @@ sealed class AdvancedForm : Form
         _keyLock.Checked = state.KeyLock == true;
         foreach (var show in _rateRows) show(state.Rates);
     }
+
+    public void ShowTaskbar(bool on) => _taskbar.Checked = on;
 
     void PickGpu(GpuMode mode)
     {

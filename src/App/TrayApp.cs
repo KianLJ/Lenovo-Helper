@@ -67,6 +67,7 @@ sealed class TrayApp : ApplicationContext
     GamesForm? _gamesForm;
     LimitsForm? _limitsForm;
     readonly CustomMode _custom;
+    readonly TaskbarHost _taskbar;
     readonly GameWatcher _games;
     readonly GameSession _session;
     readonly Recorder _recorder;
@@ -99,7 +100,7 @@ sealed class TrayApp : ApplicationContext
         menu.Items.Add("Quit", null, (_, _) => ExitThread());
         menu.Opening += (_, _) => { foreach (var item in menu.Items.OfType<ToolStripMenuItem>()) { item.Checked = item.Tag is PowerMode m && m == _mode; if (item.Tag is PowerMode.Custom) item.Visible = _controller.HasCustom; } };
 
-        _icon = new NotifyIcon { Text = "Lenovo Helper", ContextMenuStrip = menu, Icon = TrayIcon.Draw(null, TrayIcon.DarkTaskbar()), Visible = true };
+        _icon = new NotifyIcon { Text = "Lenovo Helper", ContextMenuStrip = menu, Icon = TrayIcon.Draw(null, Theme.DarkTaskbar()), Visible = true };
         _icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) TogglePanel(fromIcon: true); };
 
         _hotkeys = new Hotkeys(settings, _listener.Handle);
@@ -127,6 +128,10 @@ sealed class TrayApp : ApplicationContext
         _recorder.Update();
         _update.Tick += (_, _) => OnUpdateTimer();
         if (Updater.IsInstalled) _update.Start();
+        _taskbar = new TaskbarHost(_ui);
+        _taskbar.TurnedOff += () => { SetTaskbar(false); _advanced?.ShowTaskbar(false); };
+        _taskbar.Failed += problem => _icon.ShowBalloonTip(8000, "Lenovo Helper's taskbar", problem, ToolTipIcon.None);
+        if (settings.Taskbar && _taskbar.Start() is { } reason) _icon.ShowBalloonTip(8000, "Lenovo Helper's taskbar", reason, ToolTipIcon.None);
         UpdateIcon();
         FinishFullCharge();
     }
@@ -143,7 +148,7 @@ sealed class TrayApp : ApplicationContext
             if (mode == _mode) return;
             _mode = mode;
             var old = _icon.Icon;
-            _icon.Icon = TrayIcon.Draw(mode, TrayIcon.DarkTaskbar());
+            _icon.Icon = TrayIcon.Draw(mode, Theme.DarkTaskbar());
             _icon.Text = mode is null ? "Lenovo Helper" : $"Lenovo Helper: {mode}";
             if (old is not null) { DestroyIcon(old.Handle); old.Dispose(); }
         }, null);
@@ -225,13 +230,23 @@ sealed class TrayApp : ApplicationContext
     {
         if (_advanced is null)
         {
-            _advanced = new AdvancedForm(Theme.Current(), _controller, _settings, _recorder, () => CheckForUpdate(asked: true));
+            _advanced = new AdvancedForm(Theme.Current(), _controller, _settings, _recorder, () => CheckForUpdate(asked: true), SetTaskbar);
             _advanced.GamesRequested += OpenGames;
             _advanced.LimitsRequested += OpenLimits;
             _advanced.FormClosed += (_, _) => _advanced = null;
             _advanced.Show();
         }
         _advanced.Activate();
+    }
+
+    /// <summary>Returns what went wrong, or null.</summary>
+    string? SetTaskbar(bool on)
+    {
+        if (on && _taskbar.Start() is { } problem) return problem;
+        if (!on) _taskbar.Stop();
+        _settings.Taskbar = on;
+        try { _settings.Save(); return null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return $"Works until you quit, but couldn't be saved: {e.Message}"; }
     }
 
     void OpenGames()
@@ -394,6 +409,7 @@ sealed class TrayApp : ApplicationContext
             _chargeCheck.Dispose();
             _recorder.Dispose();
             _games.Dispose();
+            _taskbar.Dispose();
             _update.Dispose();
             _hotkeys.Unregister();
             if (_batteryNotice != 0) UnregisterPowerSettingNotification(_batteryNotice);
@@ -429,12 +445,6 @@ sealed class TrayApp : ApplicationContext
 /// <summary>One, two or three filled bars for quiet, balanced and performance, so the shape tells you the mode.</summary>
 static class TrayIcon
 {
-    public static bool DarkTaskbar()
-    {
-        using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-        return key?.GetValue("SystemUsesLightTheme") is not 1;
-    }
-
     public static Icon Draw(PowerMode? mode, bool dark)
     {
         using var image = new Bitmap(32, 32);

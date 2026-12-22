@@ -30,7 +30,7 @@ sealed class Settings
         [HotAction.Custom] = CtrlAlt | Keys.D4,
     };
 
-    sealed record Stored(bool ChargeToFullOnce, Dictionary<string, int>? Hotkeys, bool AutoSwitch = false, Profile? OnMains = null, Profile? OnBattery = null, bool History = false, bool HeatAlerts = false, bool AutoUpdate = true, string? SkippedVersion = null, List<GameProfile>? Games = null, bool AllGames = false, Profile? AllGamesProfile = null, Dictionary<string, int>? CustomLimits = null, int[]? FanCurve = null);
+    sealed record Stored(bool ChargeToFullOnce, Dictionary<string, int>? Hotkeys, bool AutoSwitch = false, Profile? OnMains = null, Profile? OnBattery = null, bool History = false, bool HeatAlerts = false, bool AutoUpdate = true, string? SkippedVersion = null, List<GameProfile>? Games = null, bool AllGames = false, Profile? AllGamesProfile = null, Dictionary<string, int>? CustomLimits = null, int[]? FanCurve = null, bool Taskbar = false);
 
     readonly string _path;
 
@@ -56,6 +56,8 @@ sealed class Settings
     public Dictionary<PowerLimit, int>? CustomLimits { get; set; }
     /// <summary>The kept fan curve, or null for Lenovo's own.</summary>
     public int[]? FanCurve { get; set; }
+    /// <summary>Use this app's own taskbar in place of the Windows one.</summary>
+    public bool Taskbar { get; set; }
 
     public Settings(string path)
     {
@@ -73,6 +75,7 @@ sealed class Settings
         if (stored.CustomLimits is { } limits)
             CustomLimits = Enum.GetValues<PowerLimit>().Where(l => limits.ContainsKey(l.ToString())).ToDictionary(l => l, l => limits[l.ToString()]);
         FanCurve = stored.FanCurve;
+        Taskbar = stored.Taskbar;
         if (stored.OnBattery is { IsValid: true } battery) OnBattery = battery;
         foreach (var action in Enum.GetValues<HotAction>())
             if (stored.Hotkeys?.TryGetValue(action.ToString(), out int keys) == true && (keys == 0 || Hotkey.IsUsable((Keys)keys)))
@@ -82,7 +85,7 @@ sealed class Settings
     public void Save()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        var json = JsonSerializer.Serialize(new Stored(ChargeToFullOnce, Hotkeys.ToDictionary(h => h.Key.ToString(), h => (int)h.Value), AutoSwitch, OnMains, OnBattery, History, HeatAlerts, AutoUpdate, SkippedVersion, Games, AllGames, AllGamesProfile, CustomLimits?.ToDictionary(l => l.Key.ToString(), l => l.Value), FanCurve));
+        var json = JsonSerializer.Serialize(new Stored(ChargeToFullOnce, Hotkeys.ToDictionary(h => h.Key.ToString(), h => (int)h.Value), AutoSwitch, OnMains, OnBattery, History, HeatAlerts, AutoUpdate, SkippedVersion, Games, AllGames, AllGamesProfile, CustomLimits?.ToDictionary(l => l.Key.ToString(), l => l.Value), FanCurve, Taskbar));
         File.WriteAllText(_path + ".tmp", json);
         File.Move(_path + ".tmp", _path, true);
     }

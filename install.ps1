@@ -23,6 +23,8 @@ if (-not $admin) {
 
 Get-Process $name -ErrorAction SilentlyContinue | Stop-Process -Force
 Get-Process $name -ErrorAction SilentlyContinue | Wait-Process -Timeout 10
+# The taskbar program closes itself once Lenovo Helper is gone, and puts the Windows taskbar back. Stopping it by force could leave none.
+Get-Process "${name}Taskbar" -ErrorAction SilentlyContinue | Wait-Process -Timeout 15
 if (Get-ScheduledTask $name -ErrorAction SilentlyContinue) { Unregister-ScheduledTask $name -Confirm:$false }
 foreach ($folder in $target, "$target.new", "$target.old") { if (Test-Path $folder) { Remove-Item $folder -Recurse -Force } }
 if ($Uninstall) { return }

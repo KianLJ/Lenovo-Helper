@@ -6,6 +6,8 @@ It switches power modes, refresh rate, GPU mode, keyboard light, the Windows key
 
 Custom mode runs on your own CPU and GPU power and temperature limits, and your own fan curve. Limits never go past what Lenovo uses in its own modes, and from 85 °C the fans are never slower than Lenovo's. New settings get a 60-second trial, and the app returns to Balanced when you unplug, quit or run too hot. It takes one reading a minute while Custom mode is on.
 
+It can also show its own taskbar in place of the Windows one. That is a separate program without admin rights, off by default, and a watchdog brings the Windows taskbar back if it stops.
+
 While its windows are closed it reads nothing and waits for Windows to wake it. History graphs and heat alerts are also exceptions: they are off by default and take one reading a minute.
 
 ## Run
@@ -28,10 +30,12 @@ To publish an update, raise `Version` in `src/App/App.csproj` and push to `main`
 
 - `-- --live` prints real readings
 - `-- --shots <folder>` draws every window
+- `-- --taskbar` swaps the real taskbar for half a minute, and crashes the bar on purpose
 - `-- --measure closed` measures CPU use. Also takes `open`, `background` and `games`
 
 ## Layout
 
 - `src/Hardware`: everything that talks to the laptop, with no interface code
 - `src/App`: tray icon, panel, dashboard and keybinds
+- `src/Taskbar`: the optional taskbar and its watchdog
 - `tests`: checks and measuring tools

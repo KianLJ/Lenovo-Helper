@@ -2,9 +2,10 @@ using System.Diagnostics;
 using System.Xml.Linq;
 using LenovoHelper;
 using LenovoHelper.Hardware;
+using LenovoHelper.Taskbar;
 
 // No argument: logic tests. --shots <folder>: draw every window. --live: read this laptop. --measure closed|open|background|games: CPU use.
-// None of these changes a hardware setting.
+// --taskbar: swap the real taskbar for a few seconds, then crash the bar on purpose. --tray: click the arrow for real. None of these changes a hardware setting.
 static class Tests
 {
     static int _failed;
@@ -20,6 +21,8 @@ static class Tests
         {
             case "--shots": Shots(args[1]); break;
             case "--live": Live(); break;
+            case "--taskbar": RealTaskbar(); break;
+            case "--tray": TrayIcons(); break;
             case "--measure": Measure(args[1]); break;
             default: Logic().GetAwaiter().GetResult(); break;
         }
@@ -103,11 +106,118 @@ static class Tests
         UpdateRules();
         CurveRules();
         await CustomRules();
+        TaskbarRules();
         await GameRules();
         InstalledGameRules();
         HeatRules();
         SamplerRules();
         WatcherRules();
+    }
+
+    static void TaskbarRules()
+    {
+        var screen = new Rectangle(0, 0, 1920, 1080);
+        Check(BarForm.IsFullScreen(screen, screen, "Game") && !BarForm.IsFullScreen(new Rectangle(-8, -8, 1936, 1048), screen, "Browser") && !BarForm.IsFullScreen(screen, screen, "Progman"), "full screen means covering the whole screen, and the desktop doesn't count");
+        var list = System.Text.Encoding.Unicode.GetBytes("xFirefox.lnk\0yyFile Explorer.lnk\0").Prepend((byte)1).ToArray();
+        Check(Pin.Order([@"C:\p\Apple.lnk", @"C:\p\File Explorer.lnk", @"C:\p\Firefox.lnk"], list).Select(p => p.Name).SequenceEqual(["Firefox", "File Explorer", "Apple"]), "pinned apps keep their taskbar order");
+
+        var name = $"LenovoHelper.Test.{Guid.NewGuid():N}";
+        System.IO.Pipes.NamedPipeClientStream? bar = null;
+        int off = 0;
+        List<string> failed = [];
+        using var host = new TaskbarHost(SynchronizationContext.Current!, () => bar = new(".", name, System.IO.Pipes.PipeDirection.InOut), name);
+        host.TurnedOff += () => off++;
+        host.Failed += failed.Add;
+        void Connect() { Check(host.Start() is null, "the taskbar link opens"); bar!.Connect(2000); Pump(200); }
+
+        Connect();
+        bar!.Write("something else\n"u8);
+        Pump(200);
+        Check(host.Running && off == 0, "unknown words from the bar are ignored");
+        bar.Write("off\n"u8);
+        Pump(200);
+        Check(!host.Running && off == 1 && failed.Count == 0, "the bar can turn itself off");
+        bar.Dispose();
+        Connect();
+        bar!.Dispose();
+        Pump(200);
+        Check(!host.Running && failed.Count == 1, "a crashed bar is noticed");
+        Connect();
+        host.Stop();
+        Check(bar!.ReadByte() == -1, "stopping closes the bar's end");
+        Pump(200);
+        Check(off == 1 && failed.Count == 1, "stopping on purpose isn't reported as a crash");
+        bar.Dispose();
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32")] static extern void mouse_event(uint flags, int x, int y, int data, nuint extra);
+
+    // Clicks with the real mouse, because Windows closes its popup by itself on some clicks.
+    static void TrayIcons()
+    {
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        using var bar = new BarForm(Theme.Of(Theme.DarkTaskbar()), Pin.Read());
+        bar.Show();
+        // Out of the way of an installed bar, which would take the clicks.
+        bar.Top -= 300;
+        Pump(500);
+        var arrow = bar.Controls.Cast<Control>().Single(c => c.AccessibleName == "Show hidden icons");
+        void Click()
+        {
+            var mouse = Cursor.Position;
+            Cursor.Position = arrow.PointToScreen(new Point(arrow.Width / 2, arrow.Height / 2));
+            mouse_event(2, 0, 0, 0, 0);
+            Pump(60);
+            mouse_event(4, 0, 0, 0, 0);
+            Pump(60);
+            Cursor.Position = mouse;
+            Pump(1400);
+        }
+        Click();
+        Check(WindowsTaskbar.TrayPopupIsOpen, "the arrow opens the tray icons");
+        Pump(2000);
+        Check(WindowsTaskbar.TrayPopupIsOpen, "they stay open");
+        Click();
+        Check(!WindowsTaskbar.TrayPopupIsOpen, "a second click closes them");
+        Click();
+        Check(WindowsTaskbar.TrayPopupIsOpen, "a third click opens them again");
+        Click();
+        bar.Close();
+    }
+
+    // Uses the real programs. The bar's watchdog, not this test, has to bring the Windows taskbar back.
+    static void RealTaskbar()
+    {
+        Process[] Bars() => Process.GetProcessesByName(LenovoHelper.Taskbar.Program.ExeName);
+        var exe = Path.Combine(AppContext.BaseDirectory, LenovoHelper.Taskbar.Program.ExeName + ".exe");
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        var area = Screen.PrimaryScreen!.WorkingArea;
+        using var host = new TaskbarHost(SynchronizationContext.Current!, () => Process.Start(exe));
+        try
+        {
+            Check(host.Start() is null, "the bar starts");
+            Pump(4000);
+            Check(!WindowsTaskbar.IsVisible && Bars().Length == 2, "the Windows taskbar is hidden, and the bar and its watchdog run");
+            Check(Screen.PrimaryScreen!.WorkingArea == area, "windows keep the same space");
+            using (var image = new Bitmap(1920, 120)) { using var g = Graphics.FromImage(image); g.CopyFromScreen(0, Screen.PrimaryScreen.Bounds.Bottom - 48, 0, 0, new Size(1920, 48)); image.Save(Path.Combine(Path.GetTempPath(), "lenovo-helper-taskbar.png")); }
+            var before = Bars().Sum(b => b.TotalProcessorTime.TotalMilliseconds);
+            Pump(20_000);
+            Console.WriteLine($"bar and watchdog: {Bars().Sum(b => b.TotalProcessorTime.TotalMilliseconds) - before:0} ms CPU in 20 s, {Bars().Sum(b => b.PrivateMemorySize64) / 1048576} MB");
+            host.Stop();
+            Pump(500);
+            Check(WindowsTaskbar.IsVisible && Bars().Length == 0, "stopping brings the Windows taskbar back");
+
+            // Without a host, only the watchdog is left to help.
+            using var pipe = new System.IO.Pipes.NamedPipeServerStream(LenovoHelper.Taskbar.Program.PipeName, System.IO.Pipes.PipeDirection.InOut, 1, System.IO.Pipes.PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.Asynchronous);
+            using var bar = Process.Start(exe);
+            pipe.WaitForConnection();
+            Pump(3000);
+            Check(!WindowsTaskbar.IsVisible, "hidden again before the crash");
+            bar.Kill();
+            Pump(1500);
+            Check(WindowsTaskbar.IsVisible && Bars().Length == 0, "after a crash the watchdog brings the Windows taskbar back");
+        }
+        finally { WindowsTaskbar.Show(); }
     }
 
     static void CurveRules()
@@ -413,7 +523,8 @@ static class Tests
             Shot(new PanelForm(theme, controller, laptop, sampler), $"{folder}/panel-{name}.png");
             Shot(new DashboardForm(theme, controller, laptop, sampler, recorder), $"{folder}/dashboard-{name}.png");
             Shot(new KeybindsForm(theme, settings, new Hotkeys(settings, 0)), $"{folder}/keybinds-{name}.png");
-            Shot(new AdvancedForm(theme, controller, settings, recorder, () => Task.FromResult("")), $"{folder}/advanced-{name}.png");
+            Shot(new AdvancedForm(theme, controller, settings, recorder, () => Task.FromResult(""), _ => null), $"{folder}/advanced-{name}.png");
+            Shot(new LenovoHelper.Taskbar.BarForm(theme, LenovoHelper.Taskbar.Pin.Read()), $"{folder}/taskbar-{name}.png");
             using var custom = new CustomMode(laptop, controller, settings, () => true);
             Shot(new LimitsForm(theme, controller, settings, custom), $"{folder}/limits-{name}.png");
             custom.Try(laptop.GetLimitRanges()!.ToDictionary(r => r.Key, r => r.Value.Default));

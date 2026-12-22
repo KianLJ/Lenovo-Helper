@@ -11,6 +11,13 @@ sealed record Theme(Color Back, Color Raised, Color Text, Color Muted, Color Lin
 
     public static Theme Of(bool dark) => dark ? DarkTheme : LightTheme;
 
+    /// <summary>Windows has separate light and dark settings for apps and for the taskbar.</summary>
+    public static bool DarkTaskbar()
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+        return key?.GetValue("SystemUsesLightTheme") is not 1;
+    }
+
     public static Theme Current()
     {
         using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
