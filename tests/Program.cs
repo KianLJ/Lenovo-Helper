@@ -3,7 +3,7 @@ using System.Xml.Linq;
 using LenovoHelper;
 using LenovoHelper.Hardware;
 
-// No argument: logic tests. --shots <folder>: draw every window. --live: read this laptop. --measure closed|open|background: CPU use.
+// No argument: logic tests. --shots <folder>: draw every window. --live: read this laptop. --measure closed|open|background|games: CPU use.
 // None of these changes a hardware setting.
 static class Tests
 {
@@ -101,8 +101,127 @@ static class Tests
         var history = LaptopHistory("""<R xmlns="x"><HistoryEntry LocalStartDate="2025-10-20T01:38:00" FullChargeCapacity="58079"/><HistoryEntry LocalStartDate="2025-10-27T01:38:00" FullChargeCapacity="0"/></R>""");
         Check(history is [{ Date: "2025-10-20", Full: 58.079 }], "battery history skips empty entries");
         UpdateRules();
+        await GameRules();
+        InstalledGameRules();
         HeatRules();
         SamplerRules();
+        WatcherRules();
+    }
+
+    static void InstalledGameRules()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"lenovo-helper-test-{Guid.NewGuid():N}");
+        string Write(string path, string text)
+        {
+            path = Path.Combine(root, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, text);
+            return path;
+        }
+        string Manifest(string name, int state, string folder) => $"\"AppState\" {{ \"name\" \"{name}\" \"StateFlags\" \"{state}\" \"installdir\" \"{folder}\" }}";
+        try
+        {
+            var library = Path.Combine(root, "Library");
+            Write(@"steamapps\libraryfolders.vdf", $"\"path\"\t\t\"{library.Replace(@"\", @"\\")}\"");
+            Write(@"Library\steamapps\appmanifest_1.acf", Manifest("A \\\"Quoted\\\" Game", 6, "Quoted"));
+            Write(@"Library\steamapps\appmanifest_2.acf", Manifest("Half Downloaded", 1538, "Half"));
+            Write(@"Library\steamapps\appmanifest_3.acf", Manifest("Wallpaper Engine", 4, "wallpaper_engine"));
+            Write(@"Library\steamapps\appmanifest_4.acf", "damaged");
+            Check(InstalledGames.Steam(root).SequenceEqual([new InstalledGame("A \"Quoted\" Game", Path.Combine(library, @"steamapps\common\Quoted"))]), "Steam: finds installed games in other libraries, and nothing else");
+
+            Write(@"Epic\1.item", """{"DisplayName":"Game","InstallLocation":"C:/Epic/Game/","AppCategories":["public","games"]}""");
+            Write(@"Epic\2.item", """{"DisplayName":"Engine","InstallLocation":"C:/Epic/UE","AppCategories":["engines"]}""");
+            Write(@"Epic\3.item", "{");
+            Check(InstalledGames.Epic(Path.Combine(root, "Epic")).SequenceEqual([new InstalledGame("Game", @"C:\Epic\Game")]), "Epic: finds games, not Unreal Engine");
+
+            Write(@"Xbox\1234\Content\MicrosoftGame.config", """<Game><Identity Name="Studio.Game"/><ShellVisuals DefaultDisplayName="Named Game"/></Game>""");
+            Directory.CreateDirectory(Path.Combine(root, "Xbox", "GameSave"));
+            var xbox = InstalledGames.Xbox(Path.Combine(root, "Xbox")).ToList();
+            Check(xbox is [{ Title: "Named Game" }] && xbox[0].Contains(@"C:\Program Files\WindowsApps\Studio.Game_1.0_x64__abc\game.exe"), "Xbox: finds games under either folder");
+        }
+        finally { Directory.Delete(root, true); }
+        Check(InstalledGames.IsGame("VALORANT", "Riot Games, Inc") && !InstalledGames.IsGame("Riot Client", "Riot Games, Inc") && !InstalledGames.IsGame("Notepad++", "Someone"), "launchers and other programs aren't games");
+        var game = new InstalledGame("Game", @"C:\Games\One");
+        Check(game.Contains(@"c:\games\one\bin\x.exe") && !game.Contains(@"C:\Games\One Two\x.exe"), "a similar folder name isn't the same game");
+    }
+
+    static async Task GameRules()
+    {
+        var laptop = new FakeLaptop();
+        var path = TempSettings();
+        var settings = new Settings(path) { AutoSwitch = true };
+        bool mains = true;
+        var session = new GameSession(new Controller(laptop, settings), settings, () => mains, 50);
+        var game = new GameProfile("game.exe", PowerMode.Performance, 60);
+
+        await session.Start(game);
+        Check(laptop is { Mode: PowerMode.Performance, Rate: 60 }, "a game gets its settings");
+        await session.End();
+        Check(laptop is { Mode: PowerMode.Balanced, Rate: 165 }, "earlier settings return when it closes");
+
+        await session.Start(game);
+        laptop.Mode = PowerMode.Quiet;
+        await session.End();
+        Check(laptop is { Mode: PowerMode.Quiet, Rate: 165 }, "a mode changed by hand during the game stays");
+
+        laptop.Mode = PowerMode.Balanced;
+        await session.Start(game);
+        var ending = session.End();
+        await session.Start(game);
+        await ending;
+        Check(laptop.Mode == PowerMode.Performance, "a launcher restarting the game doesn't switch back in between");
+        await session.End();
+        Check(laptop is { Mode: PowerMode.Balanced, Rate: 165 }, "the original settings still return after that");
+
+        await session.Start(game);
+        mains = false;
+        await session.End();
+        Check(laptop is { Mode: PowerMode.Quiet, Rate: 60 }, "unplugging during a game leads to the battery settings");
+
+        settings.Games.Add(game);
+        settings.Save();
+        Check(new Settings(path).Games is [{ Exe: "game.exe", Mode: PowerMode.Performance, Rate: 60 }], "games are saved");
+        Directory.Delete(Path.GetDirectoryName(path)!, true);
+    }
+
+    // Uses a real window from another program, so it needs the desktop. Build servers may not give one the focus.
+    static void WatcherRules()
+    {
+        if (Environment.GetEnvironmentVariable("CI") is not null) return;
+        var settings = new Settings(TempSettings());
+        settings.Games.Add(new GameProfile("charmap.exe", null, 0));
+        using var watcher = new GameWatcher(settings, SynchronizationContext.Current!);
+        int started = 0, ended = 0;
+        watcher.Started += _ => started++;
+        watcher.Ended += () => ended++;
+        watcher.Update();
+        using var program = Process.Start(new ProcessStartInfo("charmap.exe") { UseShellExecute = true })!;
+        Pump(2500);
+        Check(started == 1 && ended == 0, "a listed program is noticed when it comes to the front");
+        program.Kill();
+        Pump(1000);
+        Check(started == 1 && ended == 1, "its closing is noticed");
+
+        // charmap stands in for a game that a launcher installed after the app started.
+        var all = new Settings(TempSettings()) { AllGames = true, AllGamesProfile = new Profile(PowerMode.Quiet, 60) };
+        List<InstalledGame> installed = [];
+        using var watchAll = new GameWatcher(all, SynchronizationContext.Current!, () => installed);
+        GameProfile? seen = null;
+        watchAll.Started += g => seen = g;
+        watchAll.Update();
+        Pump(300);
+        installed = [new InstalledGame("Stand-in", Environment.GetFolderPath(Environment.SpecialFolder.System))];
+        using var second = Process.Start(new ProcessStartInfo("charmap.exe") { UseShellExecute = true })!;
+        Pump(2500);
+        Check(seen is { Name: "Stand-in", Mode: PowerMode.Quiet, Rate: 60 }, "a newly installed game gets the settings for all games");
+        second.Kill();
+        Pump(500);
+        seen = null;
+        all.Games.Add(new GameProfile("", null, 0, "Stand-in"));
+        using var third = Process.Start(new ProcessStartInfo("charmap.exe") { UseShellExecute = true })!;
+        Pump(2500);
+        Check(seen is { Mode: null, Rate: 0 }, "a game's own settings win over the ones for all games");
+        third.Kill();
     }
 
     static void UpdateRules()
@@ -198,6 +317,12 @@ static class Tests
             Shot(new DashboardForm(theme, controller, laptop, sampler, recorder), $"{folder}/dashboard-{name}.png");
             Shot(new KeybindsForm(theme, settings, new Hotkeys(settings, 0)), $"{folder}/keybinds-{name}.png");
             Shot(new AdvancedForm(theme, controller, settings, recorder, () => Task.FromResult("")), $"{folder}/advanced-{name}.png");
+            using var watcher = new GameWatcher(settings, SynchronizationContext.Current!);
+            settings.AllGames = true;
+            settings.Games.AddRange([new("", PowerMode.Performance, 165, "Example Game"), new("Second Example.exe", null, 60)]);
+            List<InstalledGame> examples = [.. Enumerable.Range(1, 30).Select(i => new InstalledGame($"Example Game {i}", $@"C:\Games\{i}"))];
+            Shot(new GamePicker(theme, [.. examples.Select(g => (g.Title, new GameProfile("", null, 0, g.Title)))]), $"{folder}/picker-{name}.png");
+            Shot(new GamesForm(theme, controller, settings, watcher, () => examples), $"{folder}/games-{name}.png");
         }
     }
 
@@ -218,6 +343,10 @@ static class Tests
 
     static void Live()
     {
+        var watch = Stopwatch.StartNew();
+        var games = InstalledGames.Find();
+        Console.WriteLine($"{games.Count} installed games, found in {watch.ElapsedMilliseconds} ms");
+        foreach (var g in games) Console.WriteLine($"  {g.Title}  |  {g.Folder}");
         using var laptop = new LenovoLaptop();
         laptop.ReadCpu();
         Thread.Sleep(500);
@@ -239,7 +368,9 @@ static class Tests
     {
         using var laptop = new LenovoLaptop();
         bool open = what == "open", background = what == "background";
-        using var app = new TrayApp(laptop, new Settings(TempSettings()) { History = background, HeatAlerts = background });
+        var settings = new Settings(TempSettings()) { History = background, HeatAlerts = background };
+        if (what == "games") settings.AllGames = true;
+        using var app = new TrayApp(laptop, settings);
         if (open) app.OpenDashboard();
         Pump(5000);
         var start = Process.GetCurrentProcess().TotalProcessorTime;

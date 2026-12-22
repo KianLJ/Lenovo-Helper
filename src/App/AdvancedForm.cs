@@ -7,6 +7,8 @@ sealed class AdvancedForm : Form
 {
     const int ContentWidth = 520, LabelWidth = 170;
 
+    public event Action? GamesRequested;
+
     readonly Theme _theme;
     readonly Controller _controller;
     readonly Settings _settings;
@@ -45,10 +47,14 @@ sealed class AdvancedForm : Form
         Note("Uses Windows' Dynamic Lighting. Change colours in Windows Settings.");
         _keyLock = Toggle("Lock the Windows key", false, on => Do(controller.SetWindowsKeyLock(on)));
 
-        Heading("When the power source changes");
-        Toggle("Switch automatically", settings.AutoSwitch, on => { settings.AutoSwitch = on; Saved(); }, instant: true);
+        Heading("Automatic switching");
+        Toggle("Switch when the charger is plugged in or out", settings.AutoSwitch, on => { settings.AutoSwitch = on; Saved(); }, instant: true);
         ProfileRows("Plugged in", () => settings.OnMains, p => settings.OnMains = p);
         ProfileRows("On battery", () => settings.OnBattery, p => settings.OnBattery = p);
+
+        var games = Style.Button(theme, "Edit game profiles");
+        games.Click += (_, _) => GamesRequested?.Invoke();
+        Row("While a game runs", games);
 
         Heading("Background readings");
         Toggle("Keep one hour of history", settings.History, on => { settings.History = on; recorder.Update(); Saved(); }, instant: true);

@@ -64,6 +64,9 @@ sealed class TrayApp : ApplicationContext
     DashboardForm? _dashboard;
     KeybindsForm? _keybinds;
     AdvancedForm? _advanced;
+    GamesForm? _gamesForm;
+    readonly GameWatcher _games;
+    readonly GameSession _session;
     readonly Recorder _recorder;
     Toast? _toast;
     PowerMode? _mode;
@@ -108,6 +111,12 @@ sealed class TrayApp : ApplicationContext
         _chargeCheck.Tick += (_, _) => { _chargeCheck.Stop(); FinishFullCharge(settled: true); };
         _controller.Changed += WatchFullCharge;
         _batteryNotice = RegisterPowerSettingNotification(_listener.Handle, BatteryPercentage, 0);
+        _session = new GameSession(_controller, settings, () => _onMains);
+        _games = new GameWatcher(settings, _ui);
+        // No pop-up when a game starts: one could knock a full-screen game out of full screen.
+        _games.Started += async game => await _session.Start(game);
+        _games.Ended += async () => { if (await _session.End() is { } result) ShowToast(result); };
+        _games.Update();
         _recorder.TooHot += text => _icon.ShowBalloonTip(8000, "Running hot", text, ToolTipIcon.None);
         _recorder.Update();
         _update.Tick += (_, _) => OnUpdateTimer();
@@ -135,7 +144,11 @@ sealed class TrayApp : ApplicationContext
     // The keybinds and tray menu have no window to report in, so a small pop-up shows the result.
     async void Do(Task<Outcome> change)
     {
-        var result = await change;
+        ShowToast(await change);
+    }
+
+    async void ShowToast(Outcome result)
+    {
         var mode = await Task.Run(_laptop.GetMode);
         _toast?.Close();
         _toast = new Toast(Theme.Current(), result.Text, mode);
@@ -204,10 +217,22 @@ sealed class TrayApp : ApplicationContext
         if (_advanced is null)
         {
             _advanced = new AdvancedForm(Theme.Current(), _controller, _settings, _recorder, () => CheckForUpdate(asked: true));
+            _advanced.GamesRequested += OpenGames;
             _advanced.FormClosed += (_, _) => _advanced = null;
             _advanced.Show();
         }
         _advanced.Activate();
+    }
+
+    void OpenGames()
+    {
+        if (_gamesForm is null)
+        {
+            _gamesForm = new GamesForm(Theme.Current(), _controller, _settings, _games);
+            _gamesForm.FormClosed += (_, _) => _gamesForm = null;
+            _gamesForm.Show();
+        }
+        _gamesForm.Activate();
     }
 
     public void ReportUpdate(string[] args)
@@ -263,7 +288,7 @@ sealed class TrayApp : ApplicationContext
 
     void InstallWhenClosed()
     {
-        if (_panel is not null || _dashboard is not null || _keybinds is not null || _advanced is not null)
+        if (_panel is not null || _dashboard is not null || _keybinds is not null || _advanced is not null || _gamesForm is not null || _session.Active)
         {
             _update.Interval = InstallRetryMs;
             _update.Start();
@@ -342,6 +367,7 @@ sealed class TrayApp : ApplicationContext
             _gpuCheck.Dispose();
             _chargeCheck.Dispose();
             _recorder.Dispose();
+            _games.Dispose();
             _update.Dispose();
             _hotkeys.Unregister();
             if (_batteryNotice != 0) UnregisterPowerSettingNotification(_batteryNotice);

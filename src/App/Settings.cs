@@ -29,7 +29,7 @@ sealed class Settings
         [HotAction.ToggleChargeLimit] = CtrlAlt | Keys.C,
     };
 
-    sealed record Stored(bool ChargeToFullOnce, Dictionary<string, int>? Hotkeys, bool AutoSwitch = false, Profile? OnMains = null, Profile? OnBattery = null, bool History = false, bool HeatAlerts = false, bool AutoUpdate = true, string? SkippedVersion = null);
+    sealed record Stored(bool ChargeToFullOnce, Dictionary<string, int>? Hotkeys, bool AutoSwitch = false, Profile? OnMains = null, Profile? OnBattery = null, bool History = false, bool HeatAlerts = false, bool AutoUpdate = true, string? SkippedVersion = null, List<GameProfile>? Games = null, bool AllGames = false, Profile? AllGamesProfile = null);
 
     readonly string _path;
 
@@ -46,6 +46,10 @@ sealed class Settings
     public bool AutoUpdate { get; set; } = true;
     /// <summary>A version that failed to install, so it isn't tried again and again.</summary>
     public string? SkippedVersion { get; set; }
+    public List<GameProfile> Games { get; } = [];
+    /// <summary>Covers installed games that have no settings of their own in <see cref="Games"/>.</summary>
+    public bool AllGames { get; set; }
+    public Profile AllGamesProfile { get; set; } = new(PowerMode.Performance, 0);
 
     public Settings(string path)
     {
@@ -57,6 +61,9 @@ sealed class Settings
         ChargeToFullOnce = stored.ChargeToFullOnce;
         (AutoSwitch, History, HeatAlerts, AutoUpdate, SkippedVersion) = (stored.AutoSwitch, stored.History, stored.HeatAlerts, stored.AutoUpdate, stored.SkippedVersion);
         if (stored.OnMains is { IsValid: true } mains) OnMains = mains;
+        Games.AddRange((stored.Games ?? []).Where(g => g is { Exe: not null, Name.Length: > 0, Profile.IsValid: true }).DistinctBy(g => (g.Game, g.Exe.ToLowerInvariant())));
+        AllGames = stored.AllGames;
+        if (stored.AllGamesProfile is { IsValid: true } all) AllGamesProfile = all;
         if (stored.OnBattery is { IsValid: true } battery) OnBattery = battery;
         foreach (var action in Enum.GetValues<HotAction>())
             if (stored.Hotkeys?.TryGetValue(action.ToString(), out int keys) == true && (keys == 0 || Hotkey.IsUsable((Keys)keys)))
@@ -66,7 +73,7 @@ sealed class Settings
     public void Save()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        var json = JsonSerializer.Serialize(new Stored(ChargeToFullOnce, Hotkeys.ToDictionary(h => h.Key.ToString(), h => (int)h.Value), AutoSwitch, OnMains, OnBattery, History, HeatAlerts, AutoUpdate, SkippedVersion));
+        var json = JsonSerializer.Serialize(new Stored(ChargeToFullOnce, Hotkeys.ToDictionary(h => h.Key.ToString(), h => (int)h.Value), AutoSwitch, OnMains, OnBattery, History, HeatAlerts, AutoUpdate, SkippedVersion, Games, AllGames, AllGamesProfile));
         File.WriteAllText(_path + ".tmp", json);
         File.Move(_path + ".tmp", _path, true);
     }

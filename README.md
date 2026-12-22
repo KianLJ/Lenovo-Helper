@@ -2,7 +2,7 @@
 
 A small Windows tray app for controlling a Lenovo LOQ laptop. Built for the LOQ 17IRX10 (83JH); other models are untested.
 
-It switches power modes, refresh rate, GPU mode, keyboard light, the Windows key lock and the battery charge limit, and shows battery, CPU, GPU and memory details. It can also switch settings when you plug in or unplug.
+It switches power modes, refresh rate, GPU mode, keyboard light, the Windows key lock and the battery charge limit, and shows battery, CPU, GPU and memory details. It can also switch settings when you plug in or unplug, and while a game runs. It finds games installed with Steam, Epic, Xbox, GOG, Ubisoft, EA, Riot, Rockstar and Battle.net.
 
 While its windows are closed it reads nothing and waits for Windows to wake it. History graphs and heat alerts are the exception: they are off by default and take one reading a minute.
 
@@ -26,7 +26,7 @@ To publish an update, raise `Version` in `src/App/App.csproj` and push to `main`
 
 - `-- --live` prints real readings
 - `-- --shots <folder>` draws every window
-- `-- --measure closed` measures CPU use. Also takes `open` and `background`
+- `-- --measure closed` measures CPU use. Also takes `open`, `background` and `games`
 
 ## Layout
 
