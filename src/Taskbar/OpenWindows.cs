@@ -111,10 +111,18 @@ static class OpenWindows
 
     public static void SwitchOrMinimise(nint window)
     {
-        const int minimise = 6, restore = 9;
+        const int minimise = 6;
         // The "Async" calls don't wait, so an app that hangs can't take the bar with it.
+        if (!IsIconic(window) && IsInFront(window)) ShowWindowAsync(window, minimise);
+        else Switch(window);
+    }
+
+    public static bool IsMinimised(nint window) => IsIconic(window);
+
+    public static void Switch(nint window)
+    {
+        const int restore = 9;
         if (IsIconic(window)) ShowWindowAsync(window, restore);
-        else if (IsInFront(window)) { ShowWindowAsync(window, minimise); return; }
         nint front = GetLastActivePopup(window);
         if (!SetForegroundWindow(front)) SwitchToThisWindow(front, true);
     }

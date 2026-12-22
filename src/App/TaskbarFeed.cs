@@ -30,10 +30,11 @@ sealed class TaskbarFeed : IDisposable
 
     bool Needed => _connected && !_hidden && _settings.TaskbarReadings;
 
-    /// <summary>Call after changing the setting.</summary>
+    /// <summary>Call after changing a taskbar setting.</summary>
     public void Update()
     {
         if (!_settings.TaskbarReadings) _status = new(_status.Mode, _status.HasCustom);
+        _status = _status with { Centred = _settings.TaskbarCentred };
         _timer.Enabled = Needed;
         _host.Send(_status.ToLine());
         if (Needed) Take();

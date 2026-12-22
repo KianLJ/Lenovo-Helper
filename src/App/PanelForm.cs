@@ -5,7 +5,7 @@ namespace LenovoHelper;
 /// <summary>The small tray panel. Created when opened and disposed when closed, so it costs nothing while hidden.</summary>
 sealed class PanelForm : Form
 {
-    const int ContentWidth = 340;
+    const int ContentWidth = 372;
 
     readonly Theme _theme;
     readonly Controller _controller;
@@ -14,10 +14,13 @@ sealed class PanelForm : Form
     readonly Choice<PowerMode> _mode;
     readonly FlowLayoutPanel _rows;
     readonly List<Control> _order = [];
-    readonly Label _cpu, _gpu, _battery, _warning, _status;
-    readonly Control _rateRow, _limitRow, _startupRow;
-    readonly CheckBox _limit, _startup;
-    readonly Button _once;
+    readonly Label _warning, _status;
+    readonly Stat _cpu, _gpu, _battery;
+    readonly Control _rateRow, _limitRow, _colorRow;
+    readonly Panel _rateHolder;
+    readonly Switch _limit;
+    readonly ColorDots _colors;
+    readonly SoftButton _once;
     Choice<int>? _rate;
     int[] _rates = [];
 
@@ -38,39 +41,49 @@ sealed class PanelForm : Form
         Font = Style.Body;
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        Padding = new Padding(S(18), S(14), S(18), S(14));
+        Padding = new Padding(S(18), S(16), S(18), S(18));
 
         _rows = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Location = new Point(Padding.Left, Padding.Top) };
         Controls.Add(_rows);
 
-        Add(new Label { Text = "Lenovo Helper", Font = Style.Title }, 30);
-        _warning = Add(new Label { Text = "Lenovo Vantage is running and can override these settings.", Font = Style.Small, ForeColor = theme.Muted, Visible = false }, 20);
-        _mode = Add(new Choice<PowerMode>(theme, "Power mode", controller.Modes), 38, 4);
+        var header = Add(new Panel(), 28);
+        _status = new Label { Dock = DockStyle.Fill, Font = Style.Small, ForeColor = theme.Muted, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleRight, AccessibleRole = AccessibleRole.StatusBar };
+        header.Controls.Add(_status);
+        header.Controls.Add(new Label { Text = "Lenovo Helper", Font = Style.Title, Dock = DockStyle.Left, Width = S(140), TextAlign = ContentAlignment.MiddleLeft });
+        _warning = Add(new Label { Text = "Lenovo Vantage is running and can override these settings.", Font = Style.Small, ForeColor = theme.Muted, Visible = false }, 20, 2);
+
+        _mode = Add(new Choice<PowerMode>(theme, "Power mode", controller.Modes, Style.Glyph), 80, 12);
         _mode.Picked += mode => Do(controller.SetMode(mode));
-        _cpu = AddFact("CPU", 10);
-        _gpu = AddFact("GPU");
-        _battery = AddFact("Battery");
 
-        _rateRow = AddRow("Refresh rate", new Panel { Width = S(170) }, 10);
-        _limit = Check("Limit battery charge");
+        (_cpu, _gpu, _battery) = (new Stat(theme, Glyphs.Chip, "CPU"), new Stat(theme, Glyphs.Card, "GPU"), new Stat(theme, Glyphs.Battery, "Battery"));
+        AddColumns(86, 10, _cpu, _gpu, _battery);
+
+        _rateHolder = new Panel { Size = new Size(S(160), S(34)) };
+        _rateRow = AddRow(Glyphs.Screen, "Refresh rate", _rateHolder, 10);
+        _limit = new Switch(theme) { AutoCheck = false, AccessibleName = "Limit battery charge", Size = new Size(S(44), S(26)) };
         _limit.Click += (_, _) => Do(controller.SetChargeLimit(!_limit.Checked));
-        _limitRow = AddRow("Limit battery charge", _limit);
-        _startup = Check("Start with Windows");
-        _startup.Click += (_, _) => ToggleStartup();
-        _startupRow = AddRow("Start with Windows", _startup);
+        _limitRow = AddRow(Glyphs.Shield, "Limit battery charge", _limit);
+        _colors = new ColorDots(theme);
+        _colors.Picked += color => Do(controller.SetKeyboardColor(color));
+        _colorRow = AddRow(Glyphs.Keyboard, "Keyboard", _colors);
 
-        var extras = AddButtons(("Battery saver", () => Do(controller.BatterySaver())), ("Charge to 100% once", () => Do(controller.ChargeToFullOnce())));
-        _once = (Button)extras.Controls[1];
-        AddButtons(("Dashboard", () => DashboardRequested?.Invoke()), ("Keybinds", () => KeybindsRequested?.Invoke()), ("Advanced", () => AdvancedRequested?.Invoke()));
-        _status = Add(new Label { Font = Style.Small, ForeColor = theme.Muted, AutoEllipsis = true, AccessibleRole = AccessibleRole.StatusBar }, 32, 8);
+        _once = Action("Charge to 100% once", Glyphs.Charging, () => Do(controller.ChargeToFullOnce()));
+        AddColumns(38, 10, Action("Battery saver", Glyphs.Saver, () => Do(controller.BatterySaver())), _once);
+        AddColumns(38, 6, Action("Dashboard", Glyphs.Pulse, () => DashboardRequested?.Invoke()), Action("Keybinds", Glyphs.Keys, () => KeybindsRequested?.Invoke()), Action("Advanced", Glyphs.Gear, () => AdvancedRequested?.Invoke()));
 
         SizeChanged += (_, _) => PlaceAtTray();
-        Deactivate += (_, _) => Close();
+        Deactivate += (_, _) => { if (!_colors.Picking) Close(); };
         controller.Changed += OnChanged;
         sampler.Sampled += OnSample;
     }
 
     int S(int pixels) => pixels * DeviceDpi / 96;
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Look.RoundWindow(Handle, _theme);
+    }
 
     T Add<T>(T control, int height, int above = 0) where T : Control
     {
@@ -89,40 +102,32 @@ sealed class PanelForm : Form
         for (int i = 0; i < _order.Count; i++) _rows.Controls.SetChildIndex(_order[i], i);
     }
 
-    Label AddFact(string name, int above = 0)
+    Card AddRow(string glyph, string name, Control control, int above = 6)
     {
-        var row = Add(new Panel(), 24, above);
-        var value = new Label { Text = "Reading…", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight, AutoEllipsis = true };
-        row.Controls.Add(value);
-        row.Controls.Add(new Label { Text = name, Dock = DockStyle.Left, Width = S(60), ForeColor = _theme.Muted, TextAlign = ContentAlignment.MiddleLeft });
-        return value;
-    }
-
-    Panel AddRow(string name, Control control, int above = 0)
-    {
-        var row = Add(new Panel { Visible = false }, 38, above);
-        control.Dock = DockStyle.Right;
+        var row = Add(new Card(_theme) { Visible = false }, 48, above);
+        row.Controls.Add(new Label { Text = glyph, Font = Glyphs.Small, ForeColor = _theme.Muted, Bounds = new Rectangle(S(12), 0, S(24), row.Height), TextAlign = ContentAlignment.MiddleLeft });
+        row.Controls.Add(new Label { Text = name, Bounds = new Rectangle(S(40), 0, row.Width - control.Width - S(52), row.Height), TextAlign = ContentAlignment.MiddleLeft });
+        control.Location = new Point(row.Width - control.Width - S(10), (row.Height - control.Height) / 2);
         row.Controls.Add(control);
-        row.Controls.Add(new Label { Text = name, Dock = DockStyle.Left, Width = S(160), TextAlign = ContentAlignment.MiddleLeft });
         return row;
     }
 
-    CheckBox Check(string name) => new() { AutoCheck = false, AccessibleName = name, Width = S(18), CheckAlign = ContentAlignment.MiddleRight };
-
-    TableLayoutPanel AddButtons(params (string Text, Action Run)[] buttons)
+    SoftButton Action(string text, string glyph, Action run)
     {
-        var row = Add(new TableLayoutPanel { ColumnCount = buttons.Length, RowCount = 1 }, 34, 8);
-        for (int i = 0; i < buttons.Length; i++)
+        var button = Style.Button(_theme, text, glyph);
+        button.Click += (_, _) => run();
+        return button;
+    }
+
+    void AddColumns(int height, int above, params Control[] controls)
+    {
+        var row = Add(new Panel(), height, above);
+        int gap = S(8), width = (row.Width - gap * (controls.Length - 1)) / controls.Length;
+        for (int i = 0; i < controls.Length; i++)
         {
-            var (text, run) = buttons[i];
-            var button = Style.Button(_theme, text);
-            button.Dock = DockStyle.Fill;
-            button.Margin = new Padding(i == 0 ? 0 : S(3), 0, i == buttons.Length - 1 ? 0 : S(3), 0);
-            button.Click += (_, _) => run();
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, text.Length + 6));
-            row.Controls.Add(button);
+            controls[i].Bounds = new Rectangle(i * (width + gap), 0, width, row.Height);
+            row.Controls.Add(controls[i]);
         }
-        return row;
     }
 
     protected override async void OnLoad(EventArgs e)
@@ -131,11 +136,9 @@ sealed class PanelForm : Form
         PlaceAtTray();
         _sampler.Open(this, detailed: false);
         await RefreshState();
-        var (vantage, startup) = await Task.Run(() => (_laptop.VantageRunning(), Startup.IsOn()));
+        bool vantage = await Task.Run(_laptop.VantageRunning);
         if (IsDisposed) return;
         ShowRow(_warning, vantage);
-        ShowRow(_startupRow, startup is not null);
-        _startup.Checked = startup == true;
     }
 
     void PlaceAtTray()
@@ -161,20 +164,21 @@ sealed class PanelForm : Form
             _rate?.Dispose();
             _rate = new Choice<int>(_theme, "Refresh rate", [.. _rates.Select(r => (r, $"{r} Hz"))]) { Dock = DockStyle.Fill };
             _rate.Picked += hz => Do(_controller.SetRefreshRate(hz));
-            _rateRow.Controls[0].Controls.Add(_rate);
+            _rateHolder.Controls.Add(_rate);
         }
         _rate?.Select(state.Rate, state.Mode);
+        ShowRow(_colorRow, state.KeyColor is not null);
+        _colors.Select(state.KeyColor);
     }
 
     void OnSample(Sample s)
     {
-        SetText(_cpu, $"{Format.Celsius(s.Cpu.Celsius)}, {Format.Rpm(s.Cpu.FanRpm)}");
-        SetText(_gpu, s.Gpu.State == GpuState.Awake ? $"{Format.Celsius(s.Gpu.Celsius)}, {Format.Rpm(s.Gpu.FanRpm)}" : s.Gpu.State == GpuState.Asleep ? "Asleep" : "Off");
-        SetText(_battery, s.Battery is { } b ? $"{Format.Percent(b.Percent)}, {Format.Power(b)}" : "Unavailable");
+        _cpu.Show(Format.Celsius(s.Cpu.Celsius), Format.Rpm(s.Cpu.FanRpm));
+        if (s.Gpu.State == GpuState.Awake) _gpu.Show(Format.Celsius(s.Gpu.Celsius), Format.Rpm(s.Gpu.FanRpm));
+        else _gpu.Show(s.Gpu.State == GpuState.Asleep ? "Asleep" : "Off", "Saving power");
+        if (s.Battery is { } b) _battery.Show(Format.Percent(b.Percent), Format.Power(b));
+        else _battery.Show("–", "Unavailable");
     }
-
-    // Skips the repaint when nothing changed.
-    static void SetText(Label label, string text) { if (label.Text != text) label.Text = text; }
 
     void OnChanged() { if (IsHandleCreated && !IsDisposed) BeginInvoke(async () => await RefreshState()); }
 
@@ -185,26 +189,11 @@ sealed class PanelForm : Form
         if (!IsDisposed) _status.Text = result.Text;
     }
 
-    async void ToggleStartup()
-    {
-        bool on = !_startup.Checked;
-        bool ok = await Task.Run(() => Startup.Set(on));
-        if (IsDisposed) return;
-        if (ok) _startup.Checked = on;
-        _status.Text = ok ? $"Start with Windows {(on ? "on" : "off")}" : "Windows refused the startup change";
-    }
-
     protected override bool ProcessCmdKey(ref Message message, Keys keys)
     {
         if (keys != Keys.Escape) return base.ProcessCmdKey(ref message, keys);
         Close();
         return true;
-    }
-
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        using var pen = new Pen(_theme.Line);
-        e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
@@ -220,9 +209,9 @@ static class Format
 {
     const string None = "Unavailable";
     public static string Celsius(double? value) => value is { } v ? $"{v:0} °C" : None;
-    public static string Rpm(int? value) => value switch { null => "fan unavailable", 0 => "fan off", _ => $"fan {value} rpm" };
+    public static string Rpm(int? value) => value switch { null => "Fan unavailable", 0 => "Fan off", _ => $"{value} rpm" };
     public static string Percent(double value) => $"{Math.Floor(value + 0.05):0}%";
     public static string Unit(double? value, string format, string unit) => value is { } v ? $"{v.ToString(format)}{(unit == "%" ? "" : " ")}{unit}" : None;
-    public static string Power(BatteryInfo b) => b.Charging ? "charging" : b.OnMains ? "plugged in" : b.TimeLeft is { } left ? $"{Time(left)} left" : "on battery";
+    public static string Power(BatteryInfo b) => b.Charging ? "Charging" : b.OnMains ? "Plugged in" : b.TimeLeft is { } left ? $"{Time(left)} left" : "On battery";
     public static string Time(TimeSpan time) => $"{(int)time.TotalHours}h {time.Minutes:00}m";
 }

@@ -27,6 +27,7 @@ sealed class LimitsForm : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
+        Look.MatchTitleBar(this, theme);
         BackColor = theme.Back;
         ForeColor = theme.Text;
         Font = Style.Body;

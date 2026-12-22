@@ -64,6 +64,10 @@ public sealed class LenovoLaptop : ILaptop
     public GpuMode? GetGpuMode() => _firmware.GetGpuMode();
     public KeyboardLight? GetKeyboardLight() => Lighting.Get();
     public void SetKeyboardLight(KeyboardLight light) => Lighting.Set(light);
+    public static int PackColor(System.Drawing.Color color) => Lighting.Pack(color);
+    public static System.Drawing.Color UnpackColor(int value) => Lighting.Unpack(value);
+    public System.Drawing.Color? GetKeyboardColor() => Lighting.GetColor();
+    public void SetKeyboardColor(System.Drawing.Color color) => Lighting.SetColor(color);
     public bool? GetWindowsKeyLock() => _firmware.GetWindowsKeyLock();
     public void SetWindowsKeyLock(bool locked) => _firmware.SetWindowsKeyLock(locked);
 

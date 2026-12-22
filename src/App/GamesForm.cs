@@ -27,6 +27,7 @@ sealed class GamesForm : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
+        Look.MatchTitleBar(this, theme);
         BackColor = theme.Back;
         ForeColor = theme.Text;
         Font = Style.Body;
@@ -37,7 +38,7 @@ sealed class GamesForm : Form
             Text = "Settings apply when a game comes to the front, and your earlier ones return when it closes.",
             ForeColor = theme.Muted, Bounds = new Rectangle(S(20), S(14), S(ContentWidth), S(24)),
         });
-        var all = new CheckBox { Text = "Use these settings for every installed game", Checked = settings.AllGames, Bounds = new Rectangle(S(20), S(46), S(ContentWidth), S(26)) };
+        var all = new Switch(theme) { Text = "Use these settings for every installed game", Checked = settings.AllGames, Bounds = new Rectangle(S(20), S(46), S(ContentWidth), S(26)) };
         all.CheckedChanged += (_, _) =>
         {
             settings.AllGames = all.Checked;
@@ -163,7 +164,7 @@ sealed class GamesForm : Form
             Save("Saved");
         }
 
-        var mode = new Choice<int>(_theme, $"{name}: power mode", (KeepCurrent, "Leave"), ((int)PowerMode.Quiet, "Quiet"), ((int)PowerMode.Balanced, "Balanced"), ((int)PowerMode.Performance, "Performance"));
+        var mode = new Choice<int>(_theme, $"{name}: power mode", [(KeepCurrent, "Leave"), ((int)PowerMode.Quiet, "Quiet"), ((int)PowerMode.Balanced, "Balanced"), ((int)PowerMode.Performance, "Performance")]);
         mode.Bounds = new Rectangle(0, y, S(370), S(34));
         mode.Select((int)(profile.Mode ?? 0), null);
         mode.Picked += m => { Change(profile with { Mode = m == KeepCurrent ? null : (PowerMode)m }); mode.Select(m, null); };
@@ -202,6 +203,7 @@ sealed class GamePicker : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
+        Look.MatchTitleBar(this, theme);
         BackColor = theme.Back;
         ForeColor = theme.Text;
         Font = Style.Body;

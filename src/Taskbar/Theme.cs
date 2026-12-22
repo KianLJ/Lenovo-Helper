@@ -4,10 +4,10 @@ using Microsoft.Win32;
 namespace LenovoHelper;
 
 /// <summary>Blue is quiet, neutral is balanced, red is performance, matching the laptop's own power light. Purple is custom.</summary>
-sealed record Theme(Color Back, Color Raised, Color Text, Color Muted, Color Line, bool Dark)
+sealed record Theme(Color Back, Color Raised, Color Hover, Color Text, Color Muted, Color Line, bool Dark)
 {
-    static readonly Theme DarkTheme = new(Color.FromArgb(28, 28, 28), Color.FromArgb(45, 45, 45), Color.FromArgb(240, 240, 240), Color.FromArgb(170, 170, 170), Color.FromArgb(70, 70, 70), true);
-    static readonly Theme LightTheme = new(Color.White, Color.FromArgb(238, 238, 238), Color.FromArgb(25, 25, 25), Color.FromArgb(92, 92, 92), Color.FromArgb(205, 205, 205), false);
+    static readonly Theme DarkTheme = new(Color.FromArgb(27, 28, 31), Color.FromArgb(39, 40, 45), Color.FromArgb(54, 56, 62), Color.FromArgb(242, 242, 244), Color.FromArgb(168, 171, 178), Color.FromArgb(66, 68, 75), true);
+    static readonly Theme LightTheme = new(Color.FromArgb(243, 244, 247), Color.White, Color.FromArgb(228, 230, 235), Color.FromArgb(25, 26, 29), Color.FromArgb(88, 91, 99), Color.FromArgb(208, 211, 218), false);
 
     public static Theme Of(bool dark) => dark ? DarkTheme : LightTheme;
 

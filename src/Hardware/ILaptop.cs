@@ -81,6 +81,9 @@ public interface ILaptop : IDisposable
     void SetGpuMode(GpuMode mode);
     KeyboardLight? GetKeyboardLight();
     void SetKeyboardLight(KeyboardLight light);
+    System.Drawing.Color? GetKeyboardColor();
+    /// <summary>Sets one steady colour, and turns the light on if it was off.</summary>
+    void SetKeyboardColor(System.Drawing.Color color);
     bool? GetWindowsKeyLock();
     void SetWindowsKeyLock(bool locked);
 

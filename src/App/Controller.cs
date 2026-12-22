@@ -3,8 +3,8 @@ using LenovoHelper.Hardware;
 namespace LenovoHelper;
 
 sealed record Outcome(bool Ok, string Text);
-sealed record AdvancedState(GpuMode? Gpu, KeyboardLight? Light, bool? KeyLock, int[] Rates);
-sealed record State(PowerMode? Mode, bool? ChargeLimit, int[] Rates, int? Rate);
+sealed record AdvancedState(GpuMode? Gpu, KeyboardLight? Light, Color? KeyColor, bool? KeyLock, int[] Rates);
+sealed record State(PowerMode? Mode, bool? ChargeLimit, int[] Rates, int? Rate, Color? KeyColor);
 
 /// <summary>Every hardware change goes through here: one at a time, off the UI thread, and read back before it counts.</summary>
 sealed class Controller(ILaptop laptop, Settings settings)
@@ -19,9 +19,9 @@ sealed class Controller(ILaptop laptop, Settings settings)
     /// <summary>The firmware changed mode by itself, for example with Fn+Q.</summary>
     public void NotifyChanged() => Changed?.Invoke();
 
-    public Task<State> ReadState() => Task.Run(() => new State(laptop.GetMode(), laptop.GetChargeLimit(), laptop.GetRefreshRates(), laptop.GetRefreshRate()));
+    public Task<State> ReadState() => Task.Run(() => new State(laptop.GetMode(), laptop.GetChargeLimit(), laptop.GetRefreshRates(), laptop.GetRefreshRate(), laptop.GetKeyboardColor()));
 
-    public Task<AdvancedState> ReadAdvanced() => Task.Run(() => new AdvancedState(laptop.GetGpuMode(), laptop.GetKeyboardLight(), laptop.GetWindowsKeyLock(), laptop.GetRefreshRates()));
+    public Task<AdvancedState> ReadAdvanced() => Task.Run(() => new AdvancedState(laptop.GetGpuMode(), laptop.GetKeyboardLight(), laptop.GetKeyboardColor(), laptop.GetWindowsKeyLock(), laptop.GetRefreshRates()));
 
     public Task<Outcome> SetMode(PowerMode mode) => Run(() => ApplyMode(mode));
     public Task<Outcome> TryCustom(IReadOnlyDictionary<PowerLimit, int> limits, int[]? curve) => Run(() => ApplyCustom(limits, curve));
@@ -51,6 +51,9 @@ sealed class Controller(ILaptop laptop, Settings settings)
 
     public Task<Outcome> SetKeyboardLight(KeyboardLight light) => Run(() =>
         Apply(() => laptop.SetKeyboardLight(light), () => laptop.GetKeyboardLight() == light, $"Keyboard light {light.ToString().ToLowerInvariant()}"));
+
+    public Task<Outcome> SetKeyboardColor(Color color) => Run(() =>
+        Apply(() => laptop.SetKeyboardColor(color), () => laptop.GetKeyboardColor()?.ToArgb() == color.ToArgb(), "Keyboard colour changed"));
 
     public Task<Outcome> SetWindowsKeyLock(bool locked) => Run(() => ApplyKeyLock(locked));
 

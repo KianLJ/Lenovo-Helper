@@ -26,13 +26,17 @@ sealed class BarForm : Form
     [DllImport("user32")] static extern bool DeregisterShellHookWindow(nint window);
     [DllImport("user32")] static extern void keybd_event(byte key, byte scan, uint flags, nuint extra);
 
-    const int DefaultHeight = 48, PeekSeconds = 8, StartWidth = 48, IconWidth = 44, WindowWidth = 170;
+    const int DefaultHeight = 48, PeekSeconds = 8, StartWidth = 48, IconWidth = 44, WindowWidth = 170, PreviewDelayMs = 350, PreviewLeaveMs = 220;
     static readonly uint ExplorerRestarted = RegisterWindowMessageW("TaskbarCreated"), ShellHook = RegisterWindowMessageW("SHELLHOOK");
 
     sealed record OpenWindow(nint Handle, App App, Pin? Pin, BarItem Item);
 
     readonly Theme _theme;
     readonly BarItem _clock, _cpu, _gpu, _battery, _mode;
+    readonly BarItem _start;
+    readonly Preview _preview;
+    readonly System.Windows.Forms.Timer _open = new() { Interval = PreviewDelayMs }, _leave = new() { Interval = PreviewLeaveMs };
+    nint _hovered;
     readonly ToolTip _tips = new();
     readonly System.Windows.Forms.Timer _minute = new(), _peek = new() { Interval = 1000 }, _refresh = new() { Interval = 100 };
     readonly WinEvent _onForeground, _onShown, _onCloaked;
@@ -80,10 +84,9 @@ sealed class BarForm : Form
         right.Add(_clock);
         foreach (var item in right) { item.Dock = DockStyle.Right; Controls.Add(item); }
 
-        var startButton = Item("Start", start, null, StartWidth, () => Press(windows));
-        startButton.RightClicked += () => Press(windows, Keys.X);
-        startButton.Dock = DockStyle.Left;
-        Controls.Add(startButton);
+        _start = Item("Start", start, null, StartWidth, () => Press(windows));
+        _start.RightClicked += () => Press(windows, Keys.X);
+        Controls.Add(_start);
         foreach (var pin in pins) AddPin(pin);
         Arrange();
 
@@ -92,7 +95,16 @@ sealed class BarForm : Form
         menu.Items.Add("Show the Windows taskbar for a moment", null, (_, _) => Peek());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Turn this taskbar off", null, (_, _) => Say?.Invoke(BarWords.TurnOff));
+        MenuLook.Apply(menu, theme);
         ContextMenuStrip = menu;
+
+        _preview = new Preview(theme);
+        _preview.MouseEnter += (_, _) => _leave.Stop();
+        _preview.MouseLeave += (_, _) => _leave.Start();
+        _preview.Chosen += window => { HidePreview(); OpenWindows.Switch(window); };
+        _preview.CloseAsked += window => { HidePreview(); OpenWindows.Close(window); };
+        _open.Tick += (_, _) => { _open.Stop(); ShowPreview(); };
+        _leave.Tick += (_, _) => HidePreview();
 
         ShowTime();
         _minute.Tick += (_, _) => ShowTime();
@@ -132,7 +144,7 @@ sealed class BarForm : Form
 
     public void ShowStatus(BarStatus status)
     {
-        bool rearrange = _status is null || _status.Readings != status.Readings || _status.Mode is null != status.Mode is null || _status.Battery is null != status.Battery is null;
+        bool rearrange = _status is null || _status.Readings != status.Readings || _status.Mode is null != status.Mode is null || _status.Battery is null != status.Battery is null || _status.Centred != status.Centred;
         _status = status;
         _cpu.SetText(status.Cpu is { } cpu ? $"{cpu} °C" : "–");
         _gpu.SetText(status.GpuText);
@@ -198,6 +210,7 @@ sealed class BarForm : Form
         var open = OpenWindows.All();
         foreach (var gone in _windows.Where(w => !open.Contains(w.Handle)).ToList())
         {
+            if (_preview.Window == gone.Handle || _hovered == gone.Handle) HidePreview();
             _windows.Remove(gone);
             Discard(gone.Item);
         }
@@ -209,6 +222,11 @@ sealed class BarForm : Form
             var icon = pin?.Icon() ?? (app.Launch is { } launch ? Shell.Icon(launch) : null);
             var item = Item(OpenWindows.Title(window), null, icon, WindowWidth, () => OpenWindows.SwitchOrMinimise(window));
             item.IsWindow = true;
+            // The preview shows the title.
+            _tips.SetToolTip(item, null);
+            item.MouseEnter += (_, _) => Hover(window);
+            item.MouseLeave += (_, _) => { _open.Stop(); _leave.Start(); };
+            item.MouseDown += (_, _) => HidePreview();
             item.MiddleClicked += () => OpenAnother(window);
             item.RightClicked += () => ShowMenu(window);
             Controls.Add(item);
@@ -224,8 +242,30 @@ sealed class BarForm : Form
         var title = OpenWindows.Title(window.Handle);
         if (title.Length == 0 || title == window.Item.AccessibleName) return;
         window.Item.AccessibleName = title;
-        _tips.SetToolTip(window.Item, title);
         window.Item.Invalidate();
+    }
+
+    void Hover(nint window)
+    {
+        _leave.Stop();
+        _hovered = window;
+        // Once one is open, moving along the bar changes it at once.
+        if (_preview.Visible) ShowPreview();
+        else { _open.Stop(); _open.Start(); }
+    }
+
+    void ShowPreview()
+    {
+        if (!Visible || _windows.Find(w => w.Handle == _hovered) is not { } w) return;
+        _preview.ShowFor(w.Handle, w.Item.AccessibleName ?? "", w.Item.Icon, w.Item.RectangleToScreen(w.Item.ClientRectangle));
+    }
+
+    void HidePreview()
+    {
+        _open.Stop();
+        _leave.Stop();
+        _hovered = 0;
+        if (_preview.Visible) _preview.Hide();
     }
 
     void MarkFront()
@@ -297,6 +337,7 @@ sealed class BarForm : Form
         var menu = new ContextMenuStrip { ShowImageMargin = false, ShowCheckMargin = ticked >= 0 };
         foreach (var (text, act) in entries) menu.Items.Add(text, null, (_, _) => BeginInvoke(act));
         if (ticked >= 0) ((ToolStripMenuItem)menu.Items[ticked]).Checked = true;
+        MenuLook.Apply(menu, _theme);
         menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
         // A menu only closes on a click elsewhere if its program is in front.
         SetForegroundWindow(Handle);
@@ -306,12 +347,17 @@ sealed class BarForm : Form
     /// <summary>An open window takes the place of its pin; the rest follow in the order they were opened.</summary>
     void Arrange()
     {
-        int x = S(StartWidth);
-        int room = ClientSize.Width - x - Controls.OfType<BarItem>().Where(c => c.Dock == DockStyle.Right && c.Shown).Sum(c => c.Width);
+        // Also called while the bar is still being built.
+        if (_start is null) return;
+        int right = Controls.OfType<BarItem>().Where(c => c.Dock == DockStyle.Right && c.Shown).Sum(c => c.Width), room = ClientSize.Width - S(StartWidth) - right;
         var free = _pins.Where(p => _windows.All(w => w.Pin != p.Pin)).ToList();
         // shortcut: past about 35 windows the last ones are cut off, add a scroll or an overflow list if that ever happens
         int width = _windows.Count == 0 ? 0 : Math.Clamp((room - free.Count * S(IconWidth)) / _windows.Count, S(IconWidth), S(WindowWidth));
+        int used = S(StartWidth) + free.Count * S(IconWidth) + _windows.Count * width;
+        // Centred on the screen, but pushed left once it would reach the readings.
+        int x = _status?.Centred == true ? Math.Max(0, Math.Min((ClientSize.Width - used) / 2, ClientSize.Width - right - used)) : 0;
         void Put(BarItem item, int itemWidth) { item.Bounds = new Rectangle(x, 0, itemWidth, ClientSize.Height); x += itemWidth; }
+        Put(_start, S(StartWidth));
         foreach (var (pin, item) in _pins)
         {
             item.Shown = free.Any(f => f.Pin == pin);
@@ -363,6 +409,7 @@ sealed class BarForm : Form
         const nint topmost = -1;
         if (Visible != visible)
         {
+            if (!visible) HidePreview();
             Visible = visible;
             Say?.Invoke(visible ? BarWords.Shown : BarWords.Hidden);
             // Nothing is followed while a full-screen game hides the bar.
@@ -397,6 +444,7 @@ sealed class BarForm : Form
         if (!_replacing) return;
         _peekLeft = PeekSeconds;
         WindowsTaskbar.Show();
+        HidePreview();
         Visible = false;
         _peek.Start();
     }
@@ -457,6 +505,9 @@ sealed class BarForm : Form
         if (_tracking) DeregisterShellHookWindow(Handle);
         _tracking = false;
         _refresh.Dispose();
+        _open.Dispose();
+        _leave.Dispose();
+        _preview.Dispose();
         if (_replacing) { _replacing = false; WindowsTaskbar.Show(); }
         _minute.Dispose();
         _peek.Dispose();
@@ -475,7 +526,10 @@ sealed class BarItem : Control
     readonly Image? _icon;
     static readonly Font Small = new("Segoe UI", 8f);
     string _text = "", _caption = "";
-    bool _hover, _inFront, _shown = true;
+    readonly Fade _hover, _front;
+    bool _pressed, _inFront, _shown = true;
+
+    public Image? Icon => _icon;
 
     public event Action? Clicked, RightClicked, MiddleClicked;
 
@@ -499,12 +553,13 @@ sealed class BarItem : Control
     public bool InFront
     {
         get => _inFront;
-        set { if (_inFront == value) return; _inFront = value; AccessibleDescription = value ? "In front" : null; Invalidate(); }
+        set { if (_inFront == value) return; _inFront = value; AccessibleDescription = value ? "In front" : null; _front.To(value); }
     }
 
     public BarItem(Theme theme, string name, string? glyph, Image? icon)
     {
         (_theme, _glyph, _icon) = (theme, glyph, icon);
+        (_hover, _front) = (new Fade(this), new Fade(this));
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         SetStyle(ControlStyles.Selectable, false);
         AccessibleName = name;
@@ -519,11 +574,14 @@ sealed class BarItem : Control
         Invalidate();
     }
 
-    protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hover = true; Invalidate(); }
-    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hover = false; Invalidate(); }
+    protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hover.To(true); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hover.To(false); }
+    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); _pressed = true; Invalidate(); }
 
     protected override void OnMouseUp(MouseEventArgs e)
     {
+        _pressed = false;
+        Invalidate();
         if (ClientRectangle.Contains(e.Location))
         {
             if (e.Button == MouseButtons.Left) Clicked?.Invoke();
@@ -544,16 +602,22 @@ sealed class BarItem : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(_hover || _inFront ? _theme.Raised : _theme.Back);
+        g.Clear(_theme.Back);
+        int unit = DeviceDpi / 96;
+        var glow = Look.Mix(Look.Mix(_theme.Back, _theme.Raised, _front.Value), _theme.Hover, _pressed ? 0.5f : _hover.Value);
+        if (_hover.Value > 0 || _front.Value > 0) Look.Fill(g, new RectangleF(2 * unit, 4 * unit, Width - 4 * unit, Height - 8 * unit), 6 * unit, glow);
         const TextFormatFlags centre = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
         if (_icon is not null)
         {
-            int size = 24 * DeviceDpi / 96;
+            const int normal = 24;
+            // Grows a little under the mouse and gives way when pressed.
+            float size = (normal + (_pressed ? -2 : 2 * _hover.Value)) * unit;
             g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
             int gap = 10 * DeviceDpi / 96;
-            bool named = IsWindow && Width >= size * 3;
-            g.DrawImage(_icon, named ? gap : (Width - size) / 2, (Height - size) / 2, size, size);
-            if (named) TextRenderer.DrawText(g, AccessibleName, Font, new Rectangle(size + gap + gap / 2, 0, Width - size - gap * 2, Height), _theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            bool named = IsWindow && Width >= normal * 3 * unit;
+            int text = normal * unit + gap + gap / 2;
+            g.DrawImage(_icon, named ? gap + (normal * unit - size) / 2 : (Width - size) / 2, (Height - size) / 2, size, size);
+            if (named) TextRenderer.DrawText(g, AccessibleName, Font, new Rectangle(text, 0, Width - text - gap / 2, Height), _theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
         }
         else if (Symbol is not null)
         {
@@ -571,14 +635,14 @@ sealed class BarItem : Control
         // An app without an icon still needs to be recognisable.
         else TextRenderer.DrawText(g, _text.Length > 0 ? _text : AccessibleName, Font, ClientRectangle, _theme.Text, _text.Length > 0 ? centre : centre | TextFormatFlags.EndEllipsis);
         if (!IsWindow) return;
-        int line = 2 * DeviceDpi / 96;
-        using var brush = new SolidBrush(_inFront ? _theme.Text : _theme.Muted);
-        g.FillRectangle(brush, 1, Height - line, Width - 2, line);
+        // A short line means open, and a longer one in front.
+        float line = (6 + 14 * _front.Value) * unit;
+        Look.Fill(g, new RectangleF((Width - line) / 2, Height - 4 * unit, line, 3 * unit), 2 * unit, Look.Mix(_theme.Muted, _theme.Text, _front.Value));
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _icon?.Dispose();
+        if (disposing) { _icon?.Dispose(); _hover.Stop(); _front.Stop(); }
         base.Dispose(disposing);
     }
 }

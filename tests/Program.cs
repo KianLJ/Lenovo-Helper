@@ -24,6 +24,15 @@ static class Tests
             case "--taskbar": RealTaskbar(); break;
             case "--tray": TrayIcons(); break;
             case "--bar": MeasureBar(); break;
+            case "--where":
+            {
+                SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+                using var bar = new BarForm(Theme.Of(true), Pin.Read());
+                void Say(string step) => Console.WriteLine($"{step}: visible {bar.Visible} {bar.Bounds} topmost {(GetWindowLongPtr(bar.Handle, -20) & 8) != 0} ours {IsOurs(bar.PointToScreen(new Point(1774, 24)))}");
+                bar.Show(); Say("shown"); bar.Top -= 300; Pump(200); Say("moved"); bar.TrackWindows(); Pump(300); Say("tracking");
+                bar.ShowStatus(new(PowerMode.Balanced, false, true, 61, GpuState.Awake, 48, 80)); Pump(200); Say("status");
+                break;
+            }
             case "--windows": RealWindows(args[1]); break;
             case "--measure": Measure(args[1]); break;
             default: Logic().GetAwaiter().GetResult(); break;
@@ -73,6 +82,8 @@ static class Tests
 
             laptop.KeyLock = true;
             Check((await controller.SetKeyboardLight(KeyboardLight.Low)).Ok && laptop.Light == KeyboardLight.Low, "keyboard light is set");
+            Check((await controller.SetKeyboardColor(Color.FromArgb(1, 2, 3))).Ok && laptop.KeyColor.ToArgb() == Color.FromArgb(1, 2, 3).ToArgb(), "keyboard colour is set");
+            Check(LenovoLaptop.PackColor(Color.FromArgb(255, 0, 4)) == unchecked((int)4278452479) && LenovoLaptop.UnpackColor(unchecked((int)4278452479)).ToArgb() == Color.FromArgb(255, 0, 4).ToArgb(), "keyboard colours use Windows' format");
             Check((await controller.SetGpuMode(GpuMode.Hybrid)).Text == "GPU mode: Hybrid", "auto to hybrid needs no restart");
             Check((await controller.SetGpuMode(GpuMode.Dedicated)).Text.Contains("Restart") && (await controller.SetGpuMode(GpuMode.Auto)).Text.Contains("Restart"), "NVIDIA only asks for a restart, both ways");
             laptop.Mode = PowerMode.Balanced; laptop.Rate = 165;
@@ -194,15 +205,54 @@ static class Tests
         bar.Close();
     }
 
+    [System.Runtime.InteropServices.DllImport("user32")] static extern nint WindowFromPoint(Point at);
+    [System.Runtime.InteropServices.DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out uint process);
+    [System.Runtime.InteropServices.DllImport("user32", EntryPoint = "GetWindowLongPtrW")] static extern nint GetWindowLongPtr(nint window, int index);
+
+    // Real clicks may only reach windows that belong to the test, never what the person has open.
+    static bool IsOurs(Point at)
+    {
+        GetWindowThreadProcessId(WindowFromPoint(at), out uint id);
+        if (id == Environment.ProcessId) return true;
+        using var process = Process.GetProcessById((int)id);
+        return process.ProcessName == "charmap";
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)] struct LastInput { public uint Size, Time; }
+    [System.Runtime.InteropServices.DllImport("user32")] static extern bool GetLastInputInfo(ref LastInput input);
+
+    static Point? _put;
+    static bool _disturbed;
+
+    // The person's own mouse would make these checks fail for no reason, so that is told apart from a real failure.
+    static void MoveMouse(Point to)
+    {
+        if (_put is { } put && Cursor.Position != put) _disturbed = true;
+        Cursor.Position = to;
+        _put = to;
+    }
+
+    static bool WaitUntilIdle()
+    {
+        const int idleMs = 4000, giveUpMs = 40000;
+        for (var clock = Stopwatch.StartNew(); clock.ElapsedMilliseconds < giveUpMs; Thread.Sleep(250))
+        {
+            var input = new LastInput { Size = 8 };
+            if (GetLastInputInfo(ref input) && unchecked((uint)Environment.TickCount - input.Time) >= idleMs) return true;
+        }
+        return false;
+    }
+
     static void ClickAt(Point at, uint down = 2)
     {
+        if (!IsOurs(at)) throw new InvalidOperationException($"Something else covers {at}, so the test stopped before clicking.");
         var mouse = Cursor.Position;
-        Cursor.Position = at;
+        MoveMouse(at);
         mouse_event(down, 0, 0, 0, 0);
         Pump(60);
         mouse_event(down * 2, 0, 0, 0, 0);
         Pump(60);
-        Cursor.Position = mouse;
+        MoveMouse(mouse);
         Pump(700);
     }
 
@@ -212,6 +262,7 @@ static class Tests
     // Uses Character Map, because it keeps nothing and asks nothing. Closes only the copies it opened.
     static void RealWindows(string picture)
     {
+        if (!WaitUntilIdle()) { Check(false, "the mouse or keyboard was in use all the time, so nothing was tested"); return; }
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
         var before = Process.GetProcessesByName("charmap").Select(p => p.Id).ToHashSet();
         Process[] Opened() => [.. Process.GetProcessesByName("charmap").Where(p => !before.Contains(p.Id))];
@@ -247,6 +298,11 @@ static class Tests
             Pump(300);
             Check(said.SequenceEqual(["dashboard", "mode 1"]), "a reading asks for the dashboard, and a mode asks for that mode");
 
+            bar.ShowStatus(new(PowerMode.Balanced, false, true, 61, GpuState.Awake, 48, 80, false, true));
+            Pump(100);
+            int first = Named("Start").Left, last = Items().Max(i => i.Right);
+            Check(Math.Abs(first - (bar.Width - last)) <= 1, "centred apps leave the same room on both sides");
+
             using (Process.Start("charmap.exe")) Pump(1500);
             var item = Items().Except(existing).Single();
             nint window = Opened().Single().MainWindowHandle;
@@ -257,6 +313,31 @@ static class Tests
             Click(item);
             Check(!IsIconic(window) && GetForegroundWindow() == window, "another click brings it back");
             using (var image = new Bitmap(bar.Width, bar.Height)) { using var g = Graphics.FromImage(image); g.CopyFromScreen(bar.Location, Point.Empty, bar.Size); image.Save(picture); }
+            var preview = Application.OpenForms.OfType<Preview>().SingleOrDefault();
+            Check(preview is null or { Visible: false }, "no preview without the mouse");
+            var home = Cursor.Position;
+            MoveMouse(item.PointToScreen(new Point(item.Width / 2, item.Height / 2)));
+            Pump(900);
+            preview = Application.OpenForms.OfType<Preview>().SingleOrDefault();
+            Check(preview is { Visible: true } && preview.Window == window, "resting on a button opens its preview");
+            using (var image = new Bitmap(preview!.Width + 40, preview.Height + 70)) { using var g = Graphics.FromImage(image); g.CopyFromScreen(preview.Left - 20, preview.Top - 10, 0, 0, image.Size); image.Save(Path.ChangeExtension(picture, ".preview.png")); }
+            MoveMouse(preview.PointToScreen(new Point(preview.Width / 2, preview.Height / 2)));
+            Pump(500);
+            Check(preview.Visible, "it stays while the mouse is on it");
+            MoveMouse(home);
+            Pump(600);
+            Check(!preview.Visible, "it goes when the mouse leaves");
+            Click(item);
+            MoveMouse(item.PointToScreen(new Point(item.Width / 2, item.Height / 2)));
+            Pump(900);
+            Check(preview.Visible && IsIconic(window), "a minimised window has a preview too");
+            using (var image = new Bitmap(preview.Width, preview.Height)) { using var g = Graphics.FromImage(image); g.CopyFromScreen(preview.Location, Point.Empty, image.Size); image.Save(Path.ChangeExtension(picture, ".minimised.png")); }
+            // The click puts the mouse back where it was, and on the button that would open the preview again.
+            MoveMouse(home);
+            ClickAt(preview.PointToScreen(new Point(preview.Width / 2, preview.Height / 2)));
+            Check(!preview.Visible, "a click on the preview closes the preview");
+            Check(!IsIconic(window) && GetForegroundWindow() == window, "and opens the window");
+            MoveMouse(home);
             Click(item, 0x20);
             Pump(800);
             Check(Opened().Length == 2 && Items().Except(existing).Count() == 2, "a middle click opens another one");
@@ -270,10 +351,24 @@ static class Tests
             close.PerformClick();
             Pump(800);
             Check(Opened().Length == 1 && Items().Except(existing).Count() == 1, "the menu closes the window");
+            var left = Items().Except(existing).Single();
+            home = Cursor.Position;
+            MoveMouse(left.PointToScreen(new Point(left.Width / 2, left.Height / 2)));
+            Pump(900);
+            var expected = left.PointToScreen(new Point(left.Width / 2, left.Height / 2));
+            Check(preview.Visible, $"the last window has a preview (mouse at {Cursor.Position}, put at {expected})");
+            ClickAt(preview.PointToScreen(new Point(preview.Cross.X + preview.Cross.Width / 2, preview.Cross.Y + preview.Cross.Height / 2)));
+            MoveMouse(home);
+            Pump(600);
+            Check(Opened().Length == 0 && !preview.Visible, "the cross closes the window");
             Check(existing.All(i => Items().Contains(i)), "other windows keep their buttons");
         }
+        // Caught here, because an unhandled error would skip closing the test windows.
+        catch (Exception e) when (e is InvalidOperationException or NullReferenceException) { Check(false, e.Message); }
         finally
         {
+            if (_put is { } put && Cursor.Position != put) _disturbed = true;
+            if (_disturbed) Console.WriteLine("MOVED the mouse was used during the test, so these results do not count");
             foreach (var p in Opened()) { p.CloseMainWindow(); p.Dispose(); }
             bar.Close();
         }
@@ -309,7 +404,7 @@ static class Tests
             Pump(60);
             mouse_event(4, 0, 0, 0, 0);
             Pump(60);
-            Cursor.Position = mouse;
+            MoveMouse(mouse);
             Pump(1400);
         }
         Click();
@@ -326,9 +421,9 @@ static class Tests
 
     static void FeedRules()
     {
-        var full = new BarStatus(PowerMode.Custom, true, true, 61, GpuState.Awake, 48, 80, true);
+        var full = new BarStatus(PowerMode.Custom, true, true, 61, GpuState.Awake, 48, 80, true, true);
         Check(BarStatus.Parse(full.ToLine()) == full && BarStatus.Parse(new BarStatus(null, false).ToLine()) == new BarStatus(null, false), "the bar reads back what was sent");
-        Check(BarStatus.Parse("nonsense") is null && BarStatus.Parse("9,,,,,,,")?.Mode is null, "bad lines show nothing wrong");
+        Check(BarStatus.Parse("nonsense") is null && BarStatus.Parse("9,,,,,,,,")?.Mode is null, "bad lines show nothing wrong");
 
         var name = $"LenovoHelper.Test.{Guid.NewGuid():N}";
         using var bar = new System.IO.Pipes.NamedPipeClientStream(".", name, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous);

@@ -37,6 +37,9 @@ sealed class FakeLaptop : ILaptop
     public void SetGpuMode(GpuMode mode) { if (!IgnoreChanges) GpuMode = mode; }
     public KeyboardLight? GetKeyboardLight() => Light;
     public void SetKeyboardLight(KeyboardLight light) { if (!IgnoreChanges) Light = light; }
+    public System.Drawing.Color KeyColor = System.Drawing.Color.FromArgb(0, 60, 255);
+    public System.Drawing.Color? GetKeyboardColor() => KeyColor;
+    public void SetKeyboardColor(System.Drawing.Color color) { if (!IgnoreChanges) KeyColor = color; }
     public bool? GetWindowsKeyLock() => KeyLock;
     public void SetWindowsKeyLock(bool locked) { if (!IgnoreChanges) KeyLock = locked; }
     public (int? Cpu, int? Gpu) ReadTemperatures(bool gpu = true) { HeatReads++; return gpu ? Heat : (Heat.Cpu, null); }

@@ -29,24 +29,25 @@ sealed class DashboardForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         Icon = TrayIcon.Draw(PowerMode.Balanced, theme.Dark);
 
-        const int left = 24, width = 760, half = 364;
+        const int left = 24, width = 760, half = 374;
         _mode = new Choice<PowerMode>(theme, "Power mode", controller.Modes);
+        Look.MatchTitleBar(this, theme);
         _mode.Picked += mode => _ = controller.SetMode(mode);
         Place(_mode, left + width - 340, 16, 340, 38);
         Place(new Label { Text = "Lenovo Helper", Font = Style.Title, TextAlign = ContentAlignment.MiddleLeft }, left, 16, 300, 38);
         _battery = Place(new Section(theme, Graphic.BatteryCells), left, 68, width, 262);
-        _showHistory = Place(Style.Button(theme, "Show capacity history"), left + width - 180, 84, 180, 32);
+        _showHistory = Place(Style.Button(theme, "Show capacity history"), left + width - 196, 84, 180, 32);
         _showHistory.BringToFront();
         _showHistory.Click += (_, _) => ShowHistory();
-        _cpu = Place(new Section(theme, Graphic.Threads), left, 334, half, 278);
-        _gpu = Place(new Section(theme, Graphic.Bar), left + width - half, 334, half, 278);
-        _memory = Place(new Section(theme, Graphic.Bar), left, 616, width, 186);
-        const int third = 240, gap = (width - third * 3) / 2;
-        _hour = recorder.KeepsHistory ? [.. Enumerable.Range(0, 3).Select(i => Place(new Section(theme, Graphic.History), left + i * (third + gap), 806, third, 186))] : [];
-        _history = Place(new Section(theme, Graphic.History), left, _hour.Length > 0 ? 996 : 806, width, 186);
+        _cpu = Place(new Section(theme, Graphic.Threads), left, 340, half, 278);
+        _gpu = Place(new Section(theme, Graphic.Bar), left + width - half, 340, half, 278);
+        _memory = Place(new Section(theme, Graphic.Bar), left, 628, width, 178);
+        const int third = 245, gap = (width - third * 3) / 2;
+        _hour = recorder.KeepsHistory ? [.. Enumerable.Range(0, 3).Select(i => Place(new Section(theme, Graphic.History), left + i * (third + gap), 816, third, 186))] : [];
+        _history = Place(new Section(theme, Graphic.History), left, _hour.Length > 0 ? 1012 : 816, width, 186);
         _history.Visible = false;
-        ClientSize = new Size(S(width + left * 2), Math.Min(S(812), Screen.PrimaryScreen!.WorkingArea.Height - S(60)));
-        if (ClientSize.Height < S(812)) Width += SystemInformation.VerticalScrollBarWidth;
+        ClientSize = new Size(S(width + left * 2), Math.Min(S(822), Screen.PrimaryScreen!.WorkingArea.Height - S(60)));
+        if (ClientSize.Height < S(822)) Width += SystemInformation.VerticalScrollBarWidth;
 
         controller.Changed += OnChanged;
         sampler.Sampled += OnSample;

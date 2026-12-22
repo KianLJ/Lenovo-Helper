@@ -101,6 +101,8 @@ sealed class TrayApp : ApplicationContext
         menu.Items.Add("Quit", null, (_, _) => ExitThread());
         menu.Opening += (_, _) => { foreach (var item in menu.Items.OfType<ToolStripMenuItem>()) { item.Checked = item.Tag is PowerMode m && m == _mode; if (item.Tag is PowerMode.Custom) item.Visible = _controller.HasCustom; } };
 
+        menu.Opening += (_, _) => MenuLook.Apply(menu, Theme.Current());
+
         _icon = new NotifyIcon { Text = "Lenovo Helper", ContextMenuStrip = menu, Icon = TrayIcon.Draw(null, Theme.DarkTaskbar()), Visible = true };
         _icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) TogglePanel(fromIcon: true); };
 
@@ -472,6 +474,7 @@ sealed class Toast : Form
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         TopMost = true;
+        HandleCreated += (_, _) => Look.RoundWindow(Handle, theme);
         StartPosition = FormStartPosition.Manual;
         (BackColor, ForeColor) = theme.Selected(mode);
         Font = Style.Title;

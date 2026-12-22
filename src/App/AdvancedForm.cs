@@ -5,7 +5,7 @@ namespace LenovoHelper;
 /// <summary>Less common controls, kept out of the small panel.</summary>
 sealed class AdvancedForm : Form
 {
-    const int ContentWidth = 520, LabelWidth = 170;
+    const int ContentWidth = 500, LabelWidth = 140, Edge = 16, Pad = 18;
 
     public event Action? GamesRequested, LimitsRequested;
 
@@ -16,7 +16,10 @@ sealed class AdvancedForm : Form
     readonly Label _status, _gpuNote;
     readonly Choice<GpuMode> _gpu;
     readonly Choice<KeyboardLight> _light;
-    readonly CheckBox _keyLock, _taskbar;
+    readonly Switch _keyLock, _taskbar, _startup;
+    readonly ColorDots _colors;
+    Card _card = null!;
+    int _column;
     readonly List<Action<int[]>> _rateRows = [];
     GpuMode? _gpuMode;
     int _y;
@@ -32,22 +35,28 @@ sealed class AdvancedForm : Form
         BackColor = theme.Back;
         ForeColor = theme.Text;
         Font = Style.Body;
-        _y = S(16);
+        Look.MatchTitleBar(this, theme);
 
-        Heading("Graphics");
-        _gpu = new Choice<GpuMode>(theme, "GPU mode", (GpuMode.Auto, "Auto"), (GpuMode.Hybrid, "Hybrid"), (GpuMode.Integrated, "Intel only"), (GpuMode.Dedicated, "NVIDIA only"));
+        Heading("Graphics", Glyphs.Card);
+        _gpu = new Choice<GpuMode>(theme, "GPU mode", [(GpuMode.Auto, "Auto"), (GpuMode.Hybrid, "Hybrid"), (GpuMode.Integrated, "Intel only"), (GpuMode.Dedicated, "NVIDIA only")]);
         _gpu.Picked += PickGpu;
         Row("GPU mode", _gpu);
         _gpuNote = Note("Auto turns the NVIDIA GPU off on battery. NVIDIA only needs a restart, both ways.");
 
-        Heading("Keyboard");
-        _light = new Choice<KeyboardLight>(theme, "Keyboard light", (KeyboardLight.Off, "Off"), (KeyboardLight.Low, "Low"), (KeyboardLight.High, "High"));
+        Heading("Keyboard", Glyphs.Keyboard);
+        _light = new Choice<KeyboardLight>(theme, "Keyboard light", [(KeyboardLight.Off, "Off"), (KeyboardLight.Low, "Low"), (KeyboardLight.High, "High")]);
         _light.Picked += light => Do(controller.SetKeyboardLight(light));
-        Row("Keyboard light", _light);
-        Note("Uses Windows' Dynamic Lighting. Change colours in Windows Settings.");
+        Row("Brightness", _light);
+        _colors = new ColorDots(theme);
+        _colors.Picked += color => Do(controller.SetKeyboardColor(color));
+        var dots = new Panel();
+        dots.Controls.Add(_colors);
+        Row("Colour", dots);
+        _colors.Top = (dots.Height - _colors.Height) / 2;
+        Note("Uses Windows' Dynamic Lighting. Moving effects are in Windows Settings.");
         _keyLock = Toggle("Lock the Windows key", false, on => Do(controller.SetWindowsKeyLock(on)));
 
-        Heading("Automatic switching");
+        Heading("Automatic switching", Glyphs.Charging);
         Toggle("Switch when the charger is plugged in or out", settings.AutoSwitch, on => { settings.AutoSwitch = on; Saved(); }, instant: true);
         ProfileRows("Plugged in", () => settings.OnMains, p => settings.OnMains = p);
         ProfileRows("On battery", () => settings.OnBattery, p => settings.OnBattery = p);
@@ -63,12 +72,13 @@ sealed class AdvancedForm : Form
         games.Bounds = new Rectangle(0, 0, half, more.Height);
         limits.Bounds = new Rectangle(more.Width - half, 0, half, more.Height);
 
-        Heading("Background readings");
+        _column = 1;
+        Heading("Background readings", Glyphs.Pulse);
         Toggle("Keep one hour of history", settings.History, on => { settings.History = on; recorder.Update(); Saved(); }, instant: true);
         Toggle("Warn me about high temperatures", settings.HeatAlerts, on => { settings.HeatAlerts = on; recorder.Update(); Saved(); }, instant: true);
         Note($"One reading a minute while either is on. Warns after {Recorder.HotReadings} at {Recorder.HotCpu} °C (CPU) or {Recorder.HotGpu} °C (GPU).");
 
-        Heading("Taskbar");
+        Heading("Taskbar", "\uE90E");
         _taskbar = Toggle("Use Lenovo Helper's own taskbar", settings.Taskbar, on =>
         {
             var problem = setTaskbar(on);
@@ -76,76 +86,92 @@ sealed class AdvancedForm : Form
             _status!.Text = problem ?? (on ? "Taskbar on" : "The Windows taskbar is back");
         });
         Toggle("Show temperatures and battery on it", settings.TaskbarReadings, on => { settings.TaskbarReadings = on; taskbarReadingsChanged(); Saved(); }, instant: true);
+        Toggle("Centre the apps", settings.TaskbarCentred, on => { settings.TaskbarCentred = on; taskbarReadingsChanged(); Saved(); }, instant: true);
         Note("Reads every 5 seconds, but not behind full-screen apps. Right-click the bar to turn it off.");
 
-        Heading("Updates");
+        Heading("App", Glyphs.Gear);
+        _startup = Toggle("Start with Windows", false, ToggleStartup);
+        _startup.Enabled = false;
         Toggle("Install updates automatically", settings.AutoUpdate, on => { settings.AutoUpdate = on; Saved(); }, instant: true);
         Note($"This is version {Updater.Current}. Checks GitHub once a day, and installs when no app window is open.");
 
-        _y += S(10);
-        var restore = Style.Button(theme, "Restore defaults");
-        restore.Bounds = new Rectangle(S(20), _y, S(150), S(34));
+        _y += S(4);
+        var restore = Style.Button(theme, "Restore defaults", "\uE7A7");
+        restore.Bounds = new Rectangle(S(Pad), _y, S(166), S(36));
         restore.Click += (_, _) => Do(controller.RestoreDefaults());
-        Controls.Add(restore);
-        var update = Style.Button(theme, "Check for updates");
-        update.Bounds = new Rectangle(S(178), _y, S(150), S(34));
+        _card.Controls.Add(restore);
+        var update = Style.Button(theme, "Check for updates", "\uE895");
+        update.Bounds = new Rectangle(S(Pad + 174), _y, S(174), S(36));
         update.Click += async (_, _) =>
         {
             _status!.Text = "Checking…";
             var result = await checkForUpdate();
             if (!IsDisposed) _status.Text = result;
         };
-        Controls.Add(update);
-        _status = new Label { Bounds = new Rectangle(S(340), _y - S(4), S(ContentWidth - 320), S(44)), ForeColor = theme.Muted, Font = Style.Small, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
-        Controls.Add(_status);
-        ClientSize = new Size(S(ContentWidth + 40), _y + S(50));
+        _card.Controls.Add(update);
+        _y += S(40);
+        _status = new Label { Bounds = new Rectangle(S(Pad), _y, S(ContentWidth), S(24)), ForeColor = theme.Muted, Font = Style.Small, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
+        _card.Controls.Add(_status);
+        _y += S(24);
+        EndCard();
+        // Both columns end at the same height.
+        int bottom = Controls.OfType<Card>().Max(c => c.Bottom);
+        foreach (var last in Controls.OfType<Card>().GroupBy(c => c.Left).Select(g => g.MaxBy(c => c.Bottom)!)) last.Height = bottom - last.Top;
+        ClientSize = new Size(S((ContentWidth + Pad * 2) * 2 + Edge * 3 - 4), bottom + S(Edge));
         controller.Changed += OnChanged;
     }
 
     int S(int pixels) => pixels * DeviceDpi / 96;
 
-    void Heading(string text)
+    void Heading(string text, string glyph)
     {
-        if (_y > S(16)) _y += S(12);
-        Controls.Add(new Label { Text = text, Font = Style.Title, Bounds = new Rectangle(S(18), _y, S(ContentWidth), S(28)) });
-        _y += S(32);
+        int width = S(ContentWidth + Pad * 2), left = S(Edge) + _column * (width + S(Edge - 4));
+        if (_card is not null) EndCard();
+        int top = Controls.OfType<Card>().Where(c => c.Left == left).Select(c => c.Bottom + S(Edge - 4)).DefaultIfEmpty(S(Edge)).Max();
+        _card = new Card(_theme) { Bounds = new Rectangle(left, top, width, 0) };
+        Controls.Add(_card);
+        _card.Controls.Add(new Label { Text = glyph, Font = Glyphs.Small, ForeColor = _theme.Muted, Bounds = new Rectangle(S(Pad), S(12), S(26), S(28)), TextAlign = ContentAlignment.MiddleLeft });
+        _card.Controls.Add(new Label { Text = text, Font = Style.Title, Bounds = new Rectangle(S(Pad + 26), S(11), S(ContentWidth - 26), S(28)) });
+        _y = S(46);
     }
+
+    void EndCard() { if (_card.Height == 0) _card.Height = _y + S(12); }
 
     void Row(string name, Control control)
     {
-        Controls.Add(new Label { Text = name, Bounds = new Rectangle(S(20), _y, S(LabelWidth), S(34)), TextAlign = ContentAlignment.MiddleLeft });
-        control.Bounds = new Rectangle(S(20 + LabelWidth), _y, S(ContentWidth - LabelWidth), S(34));
-        Controls.Add(control);
+        _card.Controls.Add(new Label { Text = name, Bounds = new Rectangle(S(Pad), _y, S(LabelWidth), S(34)), TextAlign = ContentAlignment.MiddleLeft });
+        control.Bounds = new Rectangle(S(Pad + LabelWidth), _y, S(ContentWidth - LabelWidth), S(34));
+        _card.Controls.Add(control);
         _y += S(40);
     }
 
     Label Note(string text)
     {
-        var note = new Label { Text = text, Font = Style.Small, ForeColor = _theme.Muted, Bounds = new Rectangle(S(20), _y, S(ContentWidth), S(20)) };
-        Controls.Add(note);
+        var note = new Label { Text = text, Font = Style.Small, ForeColor = _theme.Muted, Bounds = new Rectangle(S(Pad), _y, S(ContentWidth), S(20)) };
+        _card.Controls.Add(note);
         _y += S(24);
         return note;
     }
 
     /// <param name="instant">The app's own setting, so the tick can change at once. Hardware settings wait to be read back.</param>
-    CheckBox Toggle(string name, bool on, Action<bool> changed, bool instant = false)
+    Switch Toggle(string name, bool on, Action<bool> changed, bool instant = false)
     {
-        var box = new CheckBox { Text = name, Checked = on, AutoCheck = false, Bounds = new Rectangle(S(20), _y, S(ContentWidth), S(28)) };
+        var box = new Switch(_theme) { Text = name, Checked = on, AutoCheck = false, Bounds = new Rectangle(S(Pad), _y, S(ContentWidth), S(30)) };
         box.Click += (_, _) =>
         {
             bool next = !box.Checked;
             if (instant) box.Checked = next;
             changed(next);
         };
-        Controls.Add(box);
-        _y += S(30);
+        _card.Controls.Add(box);
+        _y += S(34);
         return box;
     }
 
     void ProfileRows(string name, Func<Profile> get, Action<Profile> set)
     {
         const int leave = 0;
-        var mode = new Choice<int>(_theme, $"{name}: power mode", (leave, "Leave"), ((int)PowerMode.Quiet, "Quiet"), ((int)PowerMode.Balanced, "Balanced"), ((int)PowerMode.Performance, "Performance"));
+        var mode = new Choice<int>(_theme, $"{name}: power mode", [(leave, "Leave"), ((int)PowerMode.Quiet, "Quiet"), ((int)PowerMode.Balanced, "Balanced"), ((int)PowerMode.Performance, "Performance")]);
         void ShowMode() => mode.Select((int)(get().Mode ?? 0), null);
         mode.Picked += m => { set(get() with { Mode = m == leave ? null : (PowerMode)m }); ShowMode(); Saved(); };
         Row(name, mode);
@@ -167,6 +193,18 @@ sealed class AdvancedForm : Form
     {
         base.OnLoad(e);
         await RefreshState();
+        bool? startup = await Task.Run(Startup.IsOn);
+        if (IsDisposed) return;
+        _startup.Enabled = startup is not null;
+        _startup.Checked = startup == true;
+    }
+
+    async void ToggleStartup(bool on)
+    {
+        bool ok = await Task.Run(() => Startup.Set(on));
+        if (IsDisposed) return;
+        if (ok) _startup.Checked = on;
+        _status.Text = ok ? $"Start with Windows {(on ? "on" : "off")}" : "Windows refused the startup change";
     }
 
     async Task RefreshState()
@@ -179,6 +217,8 @@ sealed class AdvancedForm : Form
         _gpu.Select(state.Gpu, null);
         _light.Enabled = state.Light is not null;
         _light.Select(state.Light, null);
+        _colors.Enabled = state.KeyColor is not null;
+        _colors.Select(state.KeyColor);
         _keyLock.Enabled = state.KeyLock is not null;
         _keyLock.Checked = state.KeyLock == true;
         foreach (var show in _rateRows) show(state.Rates);

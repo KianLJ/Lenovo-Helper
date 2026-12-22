@@ -29,7 +29,7 @@ static class BarWords
 }
 
 /// <summary>What Lenovo Helper tells the bar. Without readings only the power mode counts.</summary>
-sealed record BarStatus(PowerMode? Mode, bool HasCustom, bool Readings = false, int? Cpu = null, GpuState Gpu = GpuState.Missing, int? GpuCelsius = null, int? Battery = null, bool Charging = false)
+sealed record BarStatus(PowerMode? Mode, bool HasCustom, bool Readings = false, int? Cpu = null, GpuState Gpu = GpuState.Missing, int? GpuCelsius = null, int? Battery = null, bool Charging = false, bool Centred = false)
 {
     public string GpuText => Gpu switch
     {
@@ -38,14 +38,14 @@ sealed record BarStatus(PowerMode? Mode, bool HasCustom, bool Readings = false, 
         _ => "Off",
     };
 
-    public string ToLine() => string.Join(',', (int?)Mode, HasCustom ? 1 : 0, Readings ? 1 : 0, Cpu, (int)Gpu, GpuCelsius, Battery, Charging ? 1 : 0);
+    public string ToLine() => string.Join(',', (int?)Mode, HasCustom ? 1 : 0, Readings ? 1 : 0, Cpu, (int)Gpu, GpuCelsius, Battery, Charging ? 1 : 0, Centred ? 1 : 0);
 
     public static BarStatus? Parse(string line)
     {
         var parts = line.Split(',');
-        if (parts.Length != 8) return null;
+        if (parts.Length != 9) return null;
         int? At(int i) => int.TryParse(parts[i], out int value) ? value : null;
-        return new(At(0) is { } mode && Enum.IsDefined((PowerMode)mode) ? (PowerMode)mode : null, At(1) == 1, At(2) == 1, At(3), (GpuState)(At(4) ?? 0), At(5), At(6), At(7) == 1);
+        return new(At(0) is { } mode && Enum.IsDefined((PowerMode)mode) ? (PowerMode)mode : null, At(1) == 1, At(2) == 1, At(3), (GpuState)(At(4) ?? 0), At(5), At(6), At(7) == 1, At(8) == 1);
     }
 }
 
