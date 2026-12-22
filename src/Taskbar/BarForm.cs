@@ -35,8 +35,12 @@ sealed class BarForm : Form
     readonly BarItem _clock, _cpu, _gpu, _battery, _mode;
     readonly BarItem _start;
     readonly Preview _preview;
+    readonly DetailsCard _details;
     readonly System.Windows.Forms.Timer _open = new() { Interval = PreviewDelayMs }, _leave = new() { Interval = PreviewLeaveMs };
     nint _hovered;
+    /// <summary>The reading under the mouse. Its details are asked for once the mouse has rested there.</summary>
+    (string Name, BarItem Item)? _topic;
+    bool _asked;
     readonly ToolTip _tips = new();
     readonly System.Windows.Forms.Timer _minute = new(), _peek = new() { Interval = 1000 }, _refresh = new() { Interval = 100 };
     readonly WinEvent _onForeground, _onShown, _onCloaked;
@@ -72,9 +76,9 @@ sealed class BarForm : Form
         const string start = "\uECA5", quickSettings = "\uE9E9", up = "\uE70E";
         const Keys windows = Keys.LWin;
         // Docked items stack from the edge inwards, and the last one added is the outermost.
-        _cpu = Reading("CPU temperature", "CPU", 56);
-        _gpu = Reading("NVIDIA GPU temperature", "GPU", 58);
-        _battery = Reading("Battery", "Battery", 64);
+        _cpu = Reading("CPU temperature", "CPU", 56, BarWords.Cpu);
+        _gpu = Reading("NVIDIA GPU temperature", "GPU", 58, BarWords.Gpu);
+        _battery = Reading("Battery", "Battery", 64, BarWords.Battery);
         _mode = Item("Power mode", null, null, 118, ShowModes);
         _mode.Symbol = (g, box) => ModeBars.Draw(g, box, _theme, _status?.Mode);
         _mode.Shown = false;
@@ -107,7 +111,8 @@ sealed class BarForm : Form
         _preview.MouseLeave += (_, _) => _leave.Start();
         _preview.Chosen += window => { HidePreview(); OpenWindows.Switch(window); };
         _preview.CloseAsked += window => { HidePreview(); OpenWindows.Close(window); };
-        _open.Tick += (_, _) => { _open.Stop(); ShowPreview(); };
+        _details = new DetailsCard(theme);
+        _open.Tick += (_, _) => { _open.Stop(); if (_topic is null) ShowPreview(); else AskDetails(); };
         _leave.Tick += (_, _) => HidePreview();
 
         ShowTime();
@@ -132,7 +137,7 @@ sealed class BarForm : Form
         return item;
     }
 
-    BarItem Reading(string name, string caption, int width)
+    BarItem Reading(string name, string caption, int width, string topic)
     {
         var item = Item(name, null, null, width, () =>
         {
@@ -143,6 +148,11 @@ sealed class BarForm : Form
         });
         item.Caption = caption;
         item.Shown = false;
+        // The card says more than a tip would.
+        _tips.SetToolTip(item, null);
+        item.MouseEnter += (_, _) => Hover(item, topic);
+        item.MouseLeave += (_, _) => { _open.Stop(); _leave.Start(); };
+        item.MouseDown += (_, _) => HidePreview();
         return item;
     }
 
@@ -155,6 +165,7 @@ sealed class BarForm : Form
         _battery.Caption = status.Charging ? "Charging" : "Battery";
         _battery.SetText($"{status.Battery}%");
         _mode.SetText(status.Mode?.ToString() ?? "");
+        ShowDetails();
         if (!rearrange) return;
         _cpu.Shown = _gpu.Shown = status.Readings;
         _battery.Shown = status is { Readings: true, Battery: not null };
@@ -253,8 +264,31 @@ sealed class BarForm : Form
         window.Item.Invalidate();
     }
 
+    void Hover(BarItem reading, string topic)
+    {
+        if (_topic is null) HidePreview();
+        _leave.Stop();
+        _topic = (topic, reading);
+        if (_details.Visible) AskDetails();
+        else { _open.Stop(); _open.Start(); }
+    }
+
+    void AskDetails()
+    {
+        if (!Visible || _topic is not { } topic) return;
+        _asked = true;
+        Say?.Invoke(BarWords.More + topic.Name);
+    }
+
+    void ShowDetails()
+    {
+        if (_asked && _topic is { } topic && Details.Parse(_status?.Details) is { } details && details.Topic == topic.Name)
+            _details.ShowFor(details, topic.Item.RectangleToScreen(topic.Item.ClientRectangle));
+    }
+
     void Hover(nint window)
     {
+        if (_topic is not null) HidePreview();
         _leave.Stop();
         _hovered = window;
         // Once one is open, moving along the bar changes it at once.
@@ -274,6 +308,11 @@ sealed class BarForm : Form
         _leave.Stop();
         _hovered = 0;
         if (_preview.Visible) _preview.Hide();
+        _topic = null;
+        _details.Visible = false;
+        if (!_asked) return;
+        _asked = false;
+        Say?.Invoke(BarWords.Less);
     }
 
     void MarkFront()
@@ -554,6 +593,7 @@ sealed class BarForm : Form
         _open.Dispose();
         _leave.Dispose();
         _preview.Dispose();
+        _details.Dispose();
         if (_replacing) { _replacing = false; WindowsTaskbar.Show(); }
         _minute.Dispose();
         _peek.Dispose();

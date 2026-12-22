@@ -6,7 +6,7 @@ It switches power modes, refresh rate, GPU mode, keyboard light and colour, the 
 
 Custom mode runs on your own CPU and GPU power and temperature limits, and your own fan curve. Limits never go past what Lenovo uses in its own modes, and from 85 °C the fans are never slower than Lenovo's. New settings get a 60-second trial, and the app returns to Balanced when you unplug, quit or run too hot. It takes one reading a minute while Custom mode is on.
 
-It can also show its own taskbar in place of the Windows one. It shows open windows with live previews, temperatures, battery and the power mode. That is a separate program without admin rights, off by default, and a watchdog brings the Windows taskbar back if it stops.
+It can also show its own taskbar in place of the Windows one. It shows open windows with live previews, temperatures, battery and the power mode. Resting the mouse on a reading shows its details. That is a separate program without admin rights, off by default, and a watchdog brings the Windows taskbar back if it stops.
 
 While its windows are closed it reads nothing and waits for Windows to wake it. History graphs and heat alerts are also exceptions: they are off by default and take one reading a minute.
 

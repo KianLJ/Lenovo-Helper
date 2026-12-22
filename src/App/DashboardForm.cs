@@ -27,7 +27,6 @@ sealed class DashboardForm : Form
         Font = Style.Body;
         AutoScroll = true;
         StartPosition = FormStartPosition.CenterScreen;
-        Icon = TrayIcon.Draw(PowerMode.Balanced, theme.Dark);
 
         const int left = 24, width = 760, half = 374;
         _mode = new Choice<PowerMode>(theme, "Power mode", controller.Modes);
@@ -117,7 +116,7 @@ sealed class DashboardForm : Form
         }
     }
 
-    static Section.Content BatteryContent(BatteryInfo? b)
+    public static Section.Content BatteryContent(BatteryInfo? b)
     {
         if (b is null) return new("Battery", "Unavailable", "Windows can't find a battery", [], [0, 1]);
         double? health = b.Full / b.Design * 100;
@@ -138,7 +137,7 @@ sealed class DashboardForm : Form
             [(float)((b.Remaining ?? 0) / (b.Design ?? b.Full ?? 1)), (float)((b.Full ?? 1) / (b.Design ?? b.Full ?? 1))]);
     }
 
-    static Section.Content CpuContent(CpuInfo c)
+    public static Section.Content CpuContent(CpuInfo c)
     {
         var order = Enumerable.Range(0, c.ThreadLoad.Length).OrderBy(i => c.EfficientThread[i]).ToArray();
         int fast = c.EfficientThread.Count(e => !e), slow = c.EfficientThread.Length - fast;
@@ -153,7 +152,7 @@ sealed class DashboardForm : Form
             [.. order.Select(i => c.ThreadLoad[i] / 100)], slow == 0 ? -1 : fast);
     }
 
-    static Section.Content GpuContent(Sample s)
+    public static Section.Content GpuContent(Sample s)
     {
         var g = s.Gpu;
         var fan = ("Fan", g.FanRpm is { } rpm ? $"{rpm} rpm" : "Unavailable");

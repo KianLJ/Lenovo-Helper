@@ -7,18 +7,21 @@ namespace LenovoHelper.Taskbar;
 static class BarWords
 {
     public const string TurnOff = "off", Dashboard = "dashboard", Hidden = "hidden", Shown = "shown", Mode = "mode ";
+    /// <summary>The mouse rests on a reading, followed by which one, or has left it.</summary>
+    public const string More = "more ", Less = "less";
+    public const string Cpu = "cpu", Gpu = "gpu", Battery = "battery";
 
     /// <summary>Splits what arrives into lines. A line that is too long is dropped, so a stray program can't fill the memory.</summary>
     public static async IAsyncEnumerable<string> Read(Stream stream)
     {
-        var buffer = new byte[64];
+        var buffer = new byte[1024];
         int used = 0;
         while (await stream.ReadAsync(buffer.AsMemory(used)) is > 0 and var length)
         {
             used += length;
             for (int end; (end = Array.IndexOf(buffer, (byte)'\n', 0, used)) >= 0;)
             {
-                var line = Encoding.ASCII.GetString(buffer, 0, end);
+                var line = Encoding.UTF8.GetString(buffer, 0, end);
                 used -= end + 1;
                 Buffer.BlockCopy(buffer, end + 1, buffer, 0, used);
                 yield return line;
@@ -28,8 +31,18 @@ static class BarWords
     }
 }
 
+/// <summary>What the card above a reading shows.</summary>
+sealed record Details(string Topic, string Title, string Big, string Note, (string Label, string Value)[] Facts)
+{
+    public string ToText() => string.Join('\t', [Topic, Title, Big, Note, .. Facts.SelectMany(f => new[] { f.Label, f.Value })]);
+
+    public static Details? Parse(string? text) =>
+        text?.Split('\t') is [var topic, var title, var big, var note, .. var facts] ? new(topic, title, big, note, [.. facts.Chunk(2).Where(f => f.Length == 2).Select(f => (f[0], f[1]))]) : null;
+}
+
 /// <summary>What Lenovo Helper tells the bar. Without readings only the power mode counts.</summary>
-sealed record BarStatus(PowerMode? Mode, bool HasCustom, bool Readings = false, int? Cpu = null, GpuState Gpu = GpuState.Missing, int? GpuCelsius = null, int? Battery = null, bool Charging = false, bool Centred = false)
+/// <param name="Details">Only filled while the mouse rests on a reading. Read it with <see cref="Taskbar.Details.Parse"/>.</param>
+sealed record BarStatus(PowerMode? Mode, bool HasCustom, bool Readings = false, int? Cpu = null, GpuState Gpu = GpuState.Missing, int? GpuCelsius = null, int? Battery = null, bool Charging = false, bool Centred = false, string? Details = null)
 {
     public string GpuText => Gpu switch
     {
@@ -38,14 +51,14 @@ sealed record BarStatus(PowerMode? Mode, bool HasCustom, bool Readings = false, 
         _ => "Off",
     };
 
-    public string ToLine() => string.Join(',', (int?)Mode, HasCustom ? 1 : 0, Readings ? 1 : 0, Cpu, (int)Gpu, GpuCelsius, Battery, Charging ? 1 : 0, Centred ? 1 : 0);
+    public string ToLine() => string.Join(',', (int?)Mode, HasCustom ? 1 : 0, Readings ? 1 : 0, Cpu, (int)Gpu, GpuCelsius, Battery, Charging ? 1 : 0, Centred ? 1 : 0, Details);
 
     public static BarStatus? Parse(string line)
     {
-        var parts = line.Split(',');
-        if (parts.Length != 9) return null;
+        var parts = line.Split(',', 10); // The details come last, because they can contain commas.
+        if (parts.Length != 10) return null;
         int? At(int i) => int.TryParse(parts[i], out int value) ? value : null;
-        return new(At(0) is { } mode && Enum.IsDefined((PowerMode)mode) ? (PowerMode)mode : null, At(1) == 1, At(2) == 1, At(3), (GpuState)(At(4) ?? 0), At(5), At(6), At(7) == 1, At(8) == 1);
+        return new(At(0) is { } mode && Enum.IsDefined((PowerMode)mode) ? (PowerMode)mode : null, At(1) == 1, At(2) == 1, At(3), (GpuState)(At(4) ?? 0), At(5), At(6), At(7) == 1, At(8) == 1, parts[9].Length > 0 ? parts[9] : null);
     }
 }
 

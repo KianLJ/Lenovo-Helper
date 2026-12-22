@@ -65,13 +65,19 @@ static class Look
         DwmSetWindowAttribute(window, border, Native(theme.Line), sizeof(int));
     }
 
-    /// <summary>Gives the title bar the window's own colour. Older Windows versions ignore it.</summary>
-    public static void MatchTitleBar(Form form, Theme theme) => form.HandleCreated += (_, _) =>
+    static readonly Lazy<Icon> AppIcon = new(() => new Icon(typeof(Look).Assembly.GetManifestResourceStream("icon.ico")!));
+
+    /// <summary>Gives the title bar the app's icon and the window's own colour. Older Windows versions ignore the colour.</summary>
+    public static void MatchTitleBar(Form form, Theme theme)
     {
-        const int caption = 35, text = 36;
-        DwmSetWindowAttribute(form.Handle, caption, Native(theme.Back), sizeof(int));
-        DwmSetWindowAttribute(form.Handle, text, Native(theme.Text), sizeof(int));
-    };
+        form.Icon = AppIcon.Value;
+        form.HandleCreated += (_, _) =>
+        {
+            const int caption = 35, text = 36;
+            DwmSetWindowAttribute(form.Handle, caption, Native(theme.Back), sizeof(int));
+            DwmSetWindowAttribute(form.Handle, text, Native(theme.Text), sizeof(int));
+        };
+    }
 }
 
 /// <summary>Moves between 0 and 1 in about a tenth of a second. Its timer only runs during that time.</summary>

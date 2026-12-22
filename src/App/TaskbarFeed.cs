@@ -11,21 +11,25 @@ sealed class TaskbarFeed : IDisposable
     readonly ILaptop _laptop;
     readonly Settings _settings;
     readonly TaskbarHost _host;
+    readonly Sampler _sampler;
     readonly System.Windows.Forms.Timer _timer = new() { Interval = ReadingMs };
     BarStatus _status = new(null, false);
     bool _connected, _hidden, _reading, _changing;
+    string? _topic;
+    Sample? _sample;
 
     public event Action? DashboardAsked;
     /// <summary>Changes the power mode and reports the result.</summary>
     public Func<PowerMode, Task>? SetMode { get; set; }
 
-    public TaskbarFeed(ILaptop laptop, Settings settings, TaskbarHost host)
+    public TaskbarFeed(ILaptop laptop, Settings settings, TaskbarHost host, Sampler sampler)
     {
-        (_laptop, _settings, _host) = (laptop, settings, host);
+        (_laptop, _settings, _host, _sampler) = (laptop, settings, host, sampler);
         _timer.Tick += (_, _) => Take();
         host.Connected += () => { (_connected, _hidden) = (true, false); Update(); };
         host.Closed += () => { _connected = false; Update(); };
         host.Said += Hear;
+        sampler.Sampled += sample => { if (_topic is null) return; _sample = sample; SendDetails(); };
     }
 
     bool Needed => _connected && !_hidden && _settings.TaskbarReadings;
@@ -33,6 +37,7 @@ sealed class TaskbarFeed : IDisposable
     /// <summary>Call after changing a taskbar setting.</summary>
     public void Update()
     {
+        if (!Needed) Explain(null);
         if (!_settings.TaskbarReadings) _status = new(_status.Mode, _status.HasCustom);
         _status = _status with { Centred = _settings.TaskbarCentred };
         _timer.Enabled = Needed;
@@ -53,6 +58,8 @@ sealed class TaskbarFeed : IDisposable
             case BarWords.Hidden: _hidden = true; Update(); return;
             case BarWords.Shown when _hidden: _hidden = false; Update(); return;
             case BarWords.Dashboard: DashboardAsked?.Invoke(); return;
+            case BarWords.Less: Explain(null); return;
+            case BarWords.More + BarWords.Cpu or BarWords.More + BarWords.Gpu or BarWords.More + BarWords.Battery when Needed: Explain(word[BarWords.More.Length..]); return;
         }
         if (_changing || SetMode is null || !word.StartsWith(BarWords.Mode, StringComparison.Ordinal)) return;
         if (!int.TryParse(word.AsSpan(BarWords.Mode.Length), out int number) || !Enum.IsDefined((PowerMode)number)) return;
@@ -61,6 +68,30 @@ sealed class TaskbarFeed : IDisposable
         _changing = true;
         try { await SetMode(mode); }
         finally { _changing = false; }
+    }
+
+    /// <summary>Takes full readings only while the mouse rests on one of them.</summary>
+    void Explain(string? topic)
+    {
+        _topic = topic;
+        if (topic is null)
+        {
+            _sampler.Close(this);
+            _sample = null;
+            _status = _status with { Details = null };
+        }
+        else if (!_sampler.IsOpen(this)) _sampler.Open(this, detailed: false);
+        else SendDetails();
+    }
+
+    void SendDetails()
+    {
+        if (_topic is null || _sample is null) return;
+        var c = _topic switch { BarWords.Cpu => DashboardForm.CpuContent(_sample.Cpu), BarWords.Gpu => DashboardForm.GpuContent(_sample), _ => DashboardForm.BatteryContent(_sample.Battery) };
+        // Which apps use the GPU isn't read here, because it costs more.
+        var facts = c.Facts.Where(f => f.Value != "Unavailable" && f.Label != "Used by").ToArray();
+        _status = _status with { Details = new Details(_topic, c.Title, c.Big, c.Note, facts).ToText() };
+        _host.Send(_status.ToLine());
     }
 
     async void Take()
@@ -85,5 +116,5 @@ sealed class TaskbarFeed : IDisposable
         finally { _reading = false; }
     }
 
-    public void Dispose() => _timer.Dispose();
+    public void Dispose() { Explain(null); _timer.Dispose(); }
 }

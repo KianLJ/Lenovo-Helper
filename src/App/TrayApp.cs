@@ -132,7 +132,7 @@ sealed class TrayApp : ApplicationContext
         _update.Tick += (_, _) => OnUpdateTimer();
         if (Updater.IsInstalled) _update.Start();
         _taskbar = new TaskbarHost(_ui);
-        _taskbarFeed = new TaskbarFeed(laptop, settings, _taskbar) { SetMode = async mode => ShowToast(await _controller.SetMode(mode)) };
+        _taskbarFeed = new TaskbarFeed(laptop, settings, _taskbar, _sampler) { SetMode = async mode => ShowToast(await _controller.SetMode(mode)) };
         _taskbarFeed.DashboardAsked += OpenDashboard;
         _taskbar.TurnedOff += () => { SetTaskbar(false); _advanced?.ShowTaskbar(false); };
         _taskbar.Failed += problem => _icon.ShowBalloonTip(8000, "Lenovo Helper's taskbar", problem, ToolTipIcon.None);

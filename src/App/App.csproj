@@ -5,9 +5,10 @@
     <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>LenovoHelper</RootNamespace>
     <AssemblyName>LenovoHelper</AssemblyName>
-    <Version>0.8.1</Version>
+    <Version>0.9.0</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationIcon>..\icon.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
     <!-- Both programs get a generated ApplicationConfiguration, and each uses its own. -->

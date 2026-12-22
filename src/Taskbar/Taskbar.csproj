@@ -7,6 +7,7 @@
     <AssemblyName>LenovoHelperTaskbar</AssemblyName>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationIcon>..\icon.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
   </PropertyGroup>
@@ -14,5 +15,6 @@
     <ProjectReference Include="..\Hardware\Hardware.csproj" />
     <InternalsVisibleTo Include="LenovoHelper" />
     <InternalsVisibleTo Include="Tests" />
+    <EmbeddedResource Include="..\icon.ico" LogicalName="icon.ico" />
   </ItemGroup>
 </Project>

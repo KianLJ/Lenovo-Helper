@@ -395,6 +395,23 @@ static class Tests
             Pump(300);
             Check(said.SequenceEqual(["dashboard", "mode 1"]), "a reading asks for the dashboard, and a mode asks for that mode");
 
+            said.Clear();
+            void Answer(string word) { if (word.StartsWith(BarWords.More)) bar.ShowStatus(new(PowerMode.Balanced, false, true, 61, GpuState.Awake, 48, 80, Details: new Details(word[BarWords.More.Length..], "Test", "61 °C", "Note", [("Load", "7%")]).ToText())); }
+            bar.Say += Answer;
+            DetailsCard? Shown() => Application.OpenForms.OfType<DetailsCard>().SingleOrDefault(c => c.Visible);
+            var start = Cursor.Position;
+            MoveMouse(Named("CPU temperature").PointToScreen(new Point(28, 24)));
+            Pump(800);
+            Check(Shown() is not null && said.SequenceEqual(["more cpu"]), "resting on a reading opens its card");
+            if (Shown() is { } card) { using var image = new Bitmap(card.Width, card.Height + 70); using var g = Graphics.FromImage(image); g.CopyFromScreen(card.Location, Point.Empty, image.Size); image.Save(Path.ChangeExtension(picture, ".details.png")); }
+            MoveMouse(Named("Battery").PointToScreen(new Point(28, 24)));
+            Pump(200);
+            Check(Shown() is not null && said.SequenceEqual(["more cpu", "more battery"]), "the next reading changes the card at once");
+            MoveMouse(start);
+            Pump(600);
+            Check(Shown() is null && said[^1] == "less", "the card goes when the mouse leaves");
+            bar.Say -= Answer;
+
             bar.ShowStatus(new(PowerMode.Balanced, false, true, 61, GpuState.Awake, 48, 80, false, true));
             Pump(100);
             int first = Named("Start").Left, last = Items().Max(i => i.Right);
@@ -511,9 +528,10 @@ static class Tests
 
     static void FeedRules()
     {
-        var full = new BarStatus(PowerMode.Custom, true, true, 61, GpuState.Awake, 48, 80, true, true);
+        var full = new BarStatus(PowerMode.Custom, true, true, 61, GpuState.Awake, 48, 80, true, true, new Details("cpu", "A, B", "61 °C", "", [("Load", "7,5%")]).ToText());
         Check(BarStatus.Parse(full.ToLine()) == full && BarStatus.Parse(new BarStatus(null, false).ToLine()) == new BarStatus(null, false), "the bar reads back what was sent");
-        Check(BarStatus.Parse("nonsense") is null && BarStatus.Parse("9,,,,,,,,")?.Mode is null, "bad lines show nothing wrong");
+        Check(Details.Parse(full.Details) is { Topic: "cpu", Title: "A, B", Facts: [("Load", "7,5%")] } && Details.Parse(null) is null && Details.Parse("cpu") is null, "details survive commas and symbols");
+        Check(BarStatus.Parse("nonsense") is null && BarStatus.Parse("9,,,,,,,,,")?.Mode is null, "bad lines show nothing wrong");
 
         var name = $"LenovoHelper.Test.{Guid.NewGuid():N}";
         using var bar = new System.IO.Pipes.NamedPipeClientStream(".", name, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous);
@@ -522,7 +540,7 @@ static class Tests
         using var host = new TaskbarHost(SynchronizationContext.Current!, () => { }, name);
         List<PowerMode> asked = [];
         int dashboards = 0;
-        using var feed = new TaskbarFeed(laptop, settings, host) { SetMode = m => { asked.Add(m); return Task.CompletedTask; } };
+        using var feed = new TaskbarFeed(laptop, settings, host, new Sampler(laptop)) { SetMode = m => { asked.Add(m); return Task.CompletedTask; } };
         feed.DashboardAsked += () => dashboards++;
         List<BarStatus> seen = [];
         async void Listen() { try { await foreach (var line in BarWords.Read(bar)) if (BarStatus.Parse(line) is { } s) seen.Add(s); } catch (Exception e) when (e is IOException or ObjectDisposedException or OperationCanceledException) { } }
@@ -537,12 +555,27 @@ static class Tests
         Check(seen.LastOrDefault() is { Mode: PowerMode.Quiet, Readings: true, Cpu: 68 }, "a new bar gets the mode and readings at once");
         Say("mode 3\nmode 7\nmode 255\nmode x\ndashboard\n");
         Check(asked.SequenceEqual([PowerMode.Performance]) && dashboards == 1, "the bar can only pick modes that exist, and Custom only once set up");
-        Say(new string('x', 500) + "\nmode 1\n");
+        Say(new string('x', 5000) + "\nmode 1\n");
         Check(asked.Count == 2 && host.Running, "an endless line is dropped without harm");
+        Check(laptop.GpuReads == 0 && seen[^1].Details is null, "no full readings without the mouse");
+        Say("more cpu\n");
+        Pump(300);
+        Check(Details.Parse(seen[^1].Details) is { Topic: "cpu", Big: "68 °C", Facts.Length: > 2 }, "resting on a reading brings its details");
+        Say("more battery\nmore nonsense\n");
+        Check(Details.Parse(seen[^1].Details) is { Topic: "battery" }, "moving to the next one changes them at once");
+        Say("less\n");
+        int full2 = laptop.GpuReads;
+        Pump(2500);
+        Check(laptop.GpuReads == full2 && laptop.Stops > 0, "full readings stop when the mouse leaves");
+        Say("more gpu\n");
+        Pump(300);
         Say("hidden\n");
+        int stops = laptop.Stops;
+        full2 = laptop.GpuReads;
         int reads = laptop.HeatReads;
         Pump(5600);
         Check(laptop.HeatReads == reads, "nothing is read while a full-screen app hides the bar");
+        Check(laptop.GpuReads == full2 && stops > 1, "hiding the bar ends the details too");
         Say("shown\n");
         Check(laptop.HeatReads == reads + 1, "readings return with the bar");
         settings.TaskbarReadings = false;
@@ -901,6 +934,13 @@ static class Tests
                 var bar = new BarForm(theme, Pin.Read());
                 bar.ShowStatus(new(mode, true, true, 61, mode == PowerMode.Quiet ? GpuState.Asleep : GpuState.Awake, 48, 80, mode == PowerMode.Performance));
                 Shot(bar, $"{folder}/taskbar-{name}-{mode}.png");
+            }
+            var sample = new Sample(laptop.ReadCpu(), laptop.ReadGpu(), laptop.ReadBattery(), laptop.ReadMemory(), [], []);
+            foreach (var (topic, c) in new[] { ("cpu", DashboardForm.CpuContent(sample.Cpu)), ("gpu", DashboardForm.GpuContent(sample)), ("battery", DashboardForm.BatteryContent(sample.Battery)), ("asleep", DashboardForm.GpuContent(sample with { Gpu = new(GpuState.Asleep, sample.Gpu.Name) })) })
+            {
+                var card = new DetailsCard(theme);
+                card.ShowFor(new Details(topic, c.Title, c.Big, c.Note, [.. c.Facts.Where(f => f.Label != "Used by")]), new Rectangle(1500, 700, 60, 48));
+                Shot(card, $"{folder}/details-{name}-{topic}.png");
             }
             using var custom = new CustomMode(laptop, controller, settings, () => true);
             Shot(new LimitsForm(theme, controller, settings, custom), $"{folder}/limits-{name}.png");

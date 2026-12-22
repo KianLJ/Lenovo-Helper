@@ -98,7 +98,7 @@ sealed class TaskbarHost(SynchronizationContext ui, Action? launch = null, strin
             while (_pipe == pipe && _sent != _latest)
             {
                 var next = _latest;
-                await pipe.WriteAsync(System.Text.Encoding.ASCII.GetBytes(next + "\n"));
+                await pipe.WriteAsync(System.Text.Encoding.UTF8.GetBytes(next + "\n"));
                 _sent = next;
             }
         }
