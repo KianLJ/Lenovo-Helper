@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 $name = 'LenovoHelper'
 $target = Join-Path $env:ProgramFiles 'Lenovo Helper'
 $build = Join-Path $PSScriptRoot 'out'
+$shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Lenovo Helper.lnk'
 
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
 if (-not $admin) {
@@ -27,10 +28,18 @@ Get-Process $name -ErrorAction SilentlyContinue | Wait-Process -Timeout 10
 Get-Process "${name}Taskbar" -ErrorAction SilentlyContinue | Wait-Process -Timeout 15
 if (Get-ScheduledTask $name -ErrorAction SilentlyContinue) { Unregister-ScheduledTask $name -Confirm:$false }
 foreach ($folder in $target, "$target.new", "$target.old") { if (Test-Path $folder) { Remove-Item $folder -Recurse -Force } }
-if ($Uninstall) { return }
+if ($Uninstall) {
+    if (Test-Path $shortcut) { Remove-Item $shortcut -Force }
+    return
+}
 
 if (-not (Test-Path "$build\$name.exe")) { throw 'Run this without admin rights first, so it can build the app.' }
 Copy-Item $build $target -Recurse
+# Lets Start menu search find the app.
+$link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+$link.TargetPath = "$target\$name.exe"
+$link.WorkingDirectory = $target
+$link.Save()
 Register-ScheduledTask $name -RunLevel Highest -User $User `
     -Action (New-ScheduledTaskAction -Execute "$target\$name.exe") `
     -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $User) `

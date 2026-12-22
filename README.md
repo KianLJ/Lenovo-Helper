@@ -15,7 +15,7 @@ While its windows are closed it reads nothing and waits for Windows to wake it. 
 Needs Windows 11, the .NET 10 SDK or newer, and admin rights (Lenovo's controls require them).
 
 - Try it: `dotnet build src/App -c Release`, then start `src/App/bin/Release/net10.0-windows/LenovoHelper.exe`
-- Install, and start at sign-in: `./install.ps1`
+- Install, add to the Start menu, and start at sign-in: `./install.ps1`
 - Remove: `./install.ps1 -Uninstall`
 
 ## Updates
