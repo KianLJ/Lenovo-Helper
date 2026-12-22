@@ -68,6 +68,7 @@ sealed class TrayApp : ApplicationContext
     LimitsForm? _limitsForm;
     readonly CustomMode _custom;
     readonly TaskbarHost _taskbar;
+    readonly TaskbarFeed _taskbarFeed;
     readonly GameWatcher _games;
     readonly GameSession _session;
     readonly Recorder _recorder;
@@ -129,6 +130,8 @@ sealed class TrayApp : ApplicationContext
         _update.Tick += (_, _) => OnUpdateTimer();
         if (Updater.IsInstalled) _update.Start();
         _taskbar = new TaskbarHost(_ui);
+        _taskbarFeed = new TaskbarFeed(laptop, settings, _taskbar) { SetMode = async mode => ShowToast(await _controller.SetMode(mode)) };
+        _taskbarFeed.DashboardAsked += OpenDashboard;
         _taskbar.TurnedOff += () => { SetTaskbar(false); _advanced?.ShowTaskbar(false); };
         _taskbar.Failed += problem => _icon.ShowBalloonTip(8000, "Lenovo Helper's taskbar", problem, ToolTipIcon.None);
         if (settings.Taskbar && _taskbar.Start() is { } reason) _icon.ShowBalloonTip(8000, "Lenovo Helper's taskbar", reason, ToolTipIcon.None);
@@ -145,6 +148,7 @@ sealed class TrayApp : ApplicationContext
         {
             if (!_icon.Visible) return;
             _custom.OnMode(mode);
+            _taskbarFeed.OnMode(mode);
             if (mode == _mode) return;
             _mode = mode;
             var old = _icon.Icon;
@@ -230,7 +234,7 @@ sealed class TrayApp : ApplicationContext
     {
         if (_advanced is null)
         {
-            _advanced = new AdvancedForm(Theme.Current(), _controller, _settings, _recorder, () => CheckForUpdate(asked: true), SetTaskbar);
+            _advanced = new AdvancedForm(Theme.Current(), _controller, _settings, _recorder, () => CheckForUpdate(asked: true), SetTaskbar, _taskbarFeed.Update);
             _advanced.GamesRequested += OpenGames;
             _advanced.LimitsRequested += OpenLimits;
             _advanced.FormClosed += (_, _) => _advanced = null;
@@ -410,6 +414,7 @@ sealed class TrayApp : ApplicationContext
             _recorder.Dispose();
             _games.Dispose();
             _taskbar.Dispose();
+            _taskbarFeed.Dispose();
             _update.Dispose();
             _hotkeys.Unregister();
             if (_batteryNotice != 0) UnregisterPowerSettingNotification(_batteryNotice);
@@ -442,7 +447,6 @@ sealed class TrayApp : ApplicationContext
     }
 }
 
-/// <summary>One, two or three filled bars for quiet, balanced and performance, so the shape tells you the mode.</summary>
 static class TrayIcon
 {
     public static Icon Draw(PowerMode? mode, bool dark)
@@ -451,16 +455,7 @@ static class TrayIcon
         using (var g = Graphics.FromImage(image))
         {
             g.SmoothingMode = SmoothingMode.None;
-            var theme = Theme.Of(dark);
-            using var fill = new SolidBrush(theme.Bar(mode));
-            using var outline = new Pen(theme.Bar(mode), 2);
-            for (int i = 0; i < 3; i++)
-            {
-                int height = 12 + i * 8;
-                var bar = new Rectangle(2 + i * 10, 30 - height, 8, height);
-                if (i < (int)(mode ?? 0)) g.FillRectangle(fill, bar);
-                else g.DrawRectangle(outline, bar.X + 1, bar.Y + 1, bar.Width - 2, bar.Height - 2);
-            }
+            LenovoHelper.Taskbar.ModeBars.Draw(g, new Rectangle(0, 0, 32, 32), Theme.Of(dark), mode);
         }
         return Icon.FromHandle(image.GetHicon());
     }

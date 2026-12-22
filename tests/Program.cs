@@ -159,6 +159,7 @@ static class Tests
         bar!.Dispose();
         Pump(200);
         Check(!host.Running && failed.Count == 1, "a crashed bar is noticed");
+        FeedRules();
         Connect();
         host.Stop();
         Check(bar!.ReadByte() == -1, "stopping closes the bar's end");
@@ -235,6 +236,17 @@ static class Tests
             Pump(400);
             Check(Mine() is null, "a closed window loses its button");
 
+            List<string> said = [];
+            bar.Say += said.Add;
+            bar.ShowStatus(new(PowerMode.Balanced, false, true, 61, GpuState.Awake, 48, 80));
+            BarItem Named(string name) => bar.Controls.OfType<BarItem>().Single(i => i.AccessibleName == name);
+            Click(Named("CPU temperature"));
+            Click(Named("Power mode"));
+            Check(OpenMenu()?.Items.Cast<ToolStripMenuItem>().Select(i => (i.Text, i.Checked)).SequenceEqual([("Quiet", false), ("Balanced", true), ("Performance", false)]) == true, "the power mode button lists the modes and ticks the current one");
+            OpenMenu()?.Items[0].PerformClick();
+            Pump(300);
+            Check(said.SequenceEqual(["dashboard", "mode 1"]), "a reading asks for the dashboard, and a mode asks for that mode");
+
             using (Process.Start("charmap.exe")) Pump(1500);
             var item = Items().Except(existing).Single();
             nint window = Opened().Single().MainWindowHandle;
@@ -310,6 +322,54 @@ static class Tests
         Check(WindowsTaskbar.TrayPopupIsOpen, "a third click opens them again");
         Click();
         bar.Close();
+    }
+
+    static void FeedRules()
+    {
+        var full = new BarStatus(PowerMode.Custom, true, true, 61, GpuState.Awake, 48, 80, true);
+        Check(BarStatus.Parse(full.ToLine()) == full && BarStatus.Parse(new BarStatus(null, false).ToLine()) == new BarStatus(null, false), "the bar reads back what was sent");
+        Check(BarStatus.Parse("nonsense") is null && BarStatus.Parse("9,,,,,,,")?.Mode is null, "bad lines show nothing wrong");
+
+        var name = $"LenovoHelper.Test.{Guid.NewGuid():N}";
+        using var bar = new System.IO.Pipes.NamedPipeClientStream(".", name, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous);
+        using var laptop = new FakeLaptop();
+        var settings = new Settings(TempSettings());
+        using var host = new TaskbarHost(SynchronizationContext.Current!, () => { }, name);
+        List<PowerMode> asked = [];
+        int dashboards = 0;
+        using var feed = new TaskbarFeed(laptop, settings, host) { SetMode = m => { asked.Add(m); return Task.CompletedTask; } };
+        feed.DashboardAsked += () => dashboards++;
+        List<BarStatus> seen = [];
+        async void Listen() { try { await foreach (var line in BarWords.Read(bar)) if (BarStatus.Parse(line) is { } s) seen.Add(s); } catch (Exception e) when (e is IOException or ObjectDisposedException or OperationCanceledException) { } }
+        void Say(string words) { bar.Write(System.Text.Encoding.ASCII.GetBytes(words)); Pump(200); }
+
+        host.Start();
+        feed.OnMode(PowerMode.Quiet);
+        Check(laptop.HeatReads == 0, "nothing is read before the bar is there");
+        bar.Connect(2000);
+        Listen();
+        Pump(400);
+        Check(seen.LastOrDefault() is { Mode: PowerMode.Quiet, Readings: true, Cpu: 68 }, "a new bar gets the mode and readings at once");
+        Say("mode 3\nmode 7\nmode 255\nmode x\ndashboard\n");
+        Check(asked.SequenceEqual([PowerMode.Performance]) && dashboards == 1, "the bar can only pick modes that exist, and Custom only once set up");
+        Say(new string('x', 500) + "\nmode 1\n");
+        Check(asked.Count == 2 && host.Running, "an endless line is dropped without harm");
+        Say("hidden\n");
+        int reads = laptop.HeatReads;
+        Pump(5600);
+        Check(laptop.HeatReads == reads, "nothing is read while a full-screen app hides the bar");
+        Say("shown\n");
+        Check(laptop.HeatReads == reads + 1, "readings return with the bar");
+        settings.TaskbarReadings = false;
+        feed.Update();
+        Pump(200);
+        Check(seen[^1] is { Readings: false, Cpu: null, Mode: PowerMode.Quiet }, "readings can be turned off, and the mode stays");
+        reads = laptop.HeatReads;
+        settings.TaskbarReadings = true;
+        host.Stop();
+        feed.Update();
+        Pump(200);
+        Check(laptop.HeatReads == reads, "nothing is read after the bar closes");
     }
 
     // Uses the real programs. The bar's watchdog, not this test, has to bring the Windows taskbar back.
@@ -650,8 +710,13 @@ static class Tests
             Shot(new PanelForm(theme, controller, laptop, sampler), $"{folder}/panel-{name}.png");
             Shot(new DashboardForm(theme, controller, laptop, sampler, recorder), $"{folder}/dashboard-{name}.png");
             Shot(new KeybindsForm(theme, settings, new Hotkeys(settings, 0)), $"{folder}/keybinds-{name}.png");
-            Shot(new AdvancedForm(theme, controller, settings, recorder, () => Task.FromResult(""), _ => null), $"{folder}/advanced-{name}.png");
-            Shot(new LenovoHelper.Taskbar.BarForm(theme, LenovoHelper.Taskbar.Pin.Read()), $"{folder}/taskbar-{name}.png");
+            Shot(new AdvancedForm(theme, controller, settings, recorder, () => Task.FromResult(""), _ => null, () => { }), $"{folder}/advanced-{name}.png");
+            foreach (var mode in Enum.GetValues<PowerMode>())
+            {
+                var bar = new BarForm(theme, Pin.Read());
+                bar.ShowStatus(new(mode, true, true, 61, mode == PowerMode.Quiet ? GpuState.Asleep : GpuState.Awake, 48, 80, mode == PowerMode.Performance));
+                Shot(bar, $"{folder}/taskbar-{name}-{mode}.png");
+            }
             using var custom = new CustomMode(laptop, controller, settings, () => true);
             Shot(new LimitsForm(theme, controller, settings, custom), $"{folder}/limits-{name}.png");
             custom.Try(laptop.GetLimitRanges()!.ToDictionary(r => r.Key, r => r.Value.Default));

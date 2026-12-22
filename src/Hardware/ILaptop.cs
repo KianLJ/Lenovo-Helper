@@ -85,7 +85,7 @@ public interface ILaptop : IDisposable
     void SetWindowsKeyLock(bool locked);
 
     /// <summary>A cheap reading for the background history. The GPU is null unless it is already awake.</summary>
-    (int? Cpu, int? Gpu) ReadTemperatures();
+    (int? Cpu, int? Gpu) ReadTemperatures(bool gpu = true);
 
     /// <summary>Null means this laptop has no fan curve this app understands.</summary>
     FanPoints? GetFanPoints();

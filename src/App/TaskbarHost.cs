@@ -8,7 +8,7 @@ namespace LenovoHelper;
 
 /// <summary>
 /// Starts the taskbar program without admin rights and keeps a pipe open to it. Closing the pipe closes the bar. The
-/// bar can only send short, fixed words, because any program of this user could connect in its place.
+/// bar can only send a few fixed words, because any program of this user could connect in its place.
 /// </summary>
 sealed class TaskbarHost(SynchronizationContext ui, Action? launch = null, string pipeName = Taskbar.Program.PipeName) : IDisposable
 {
@@ -22,6 +22,13 @@ sealed class TaskbarHost(SynchronizationContext ui, Action? launch = null, strin
     /// <summary>The bar never started, or stopped by itself.</summary>
     public event Action<string>? Failed;
 
+    /// <summary>A known or unknown word from the bar. Whoever listens has to check it.</summary>
+    public event Action<string>? Said;
+    public event Action? Connected, Closed;
+
+    string? _latest, _sent;
+    bool _sending;
+
     public bool Running => _pipe is not null;
 
     /// <summary>Returns what stops the bar from starting, or null.</summary>
@@ -34,7 +41,7 @@ sealed class TaskbarHost(SynchronizationContext ui, Action? launch = null, strin
             var access = new PipeSecurity();
             access.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null), PipeAccessRights.FullControl, AccessControlType.Deny));
             access.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User!, PipeAccessRights.FullControl, AccessControlType.Allow));
-            _pipe = NamedPipeServerStreamAcl.Create(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 0, 0, access);
+            _pipe = NamedPipeServerStreamAcl.Create(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 256, 256, access);
             _launch();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
@@ -60,10 +67,12 @@ sealed class TaskbarHost(SynchronizationContext ui, Action? launch = null, strin
         {
             using (var timeout = new CancellationTokenSource(StartMs)) await pipe.WaitForConnectionAsync(timeout.Token).ConfigureAwait(false);
             problem = "The taskbar stopped, so the Windows one is back.";
-            // A fixed size keeps a stray program from sending an endless line.
-            var buffer = new byte[64];
-            for (int length; (length = await pipe.ReadAsync(buffer).ConfigureAwait(false)) > 0;)
-                if (System.Text.Encoding.UTF8.GetString(buffer, 0, length).Trim() == Taskbar.Program.TurnOff) { problem = null; break; }
+            ui.Post(_ => { if (_pipe == pipe) Connected?.Invoke(); }, null);
+            await foreach (var word in BarWords.Read(pipe).ConfigureAwait(false))
+            {
+                if (word == BarWords.TurnOff) { problem = null; break; }
+                ui.Post(_ => { if (_pipe == pipe) Said?.Invoke(word); }, null);
+            }
         }
         catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { }
         ui.Post(_ =>
@@ -78,10 +87,33 @@ sealed class TaskbarHost(SynchronizationContext ui, Action? launch = null, strin
         }, null);
     }
 
+    /// <summary>Only the newest line counts: a bar that is slow to read skips the ones between.</summary>
+    public async void Send(string line)
+    {
+        _latest = line;
+        if (_sending || _pipe is not { IsConnected: true } pipe) return;
+        _sending = true;
+        try
+        {
+            while (_pipe == pipe && _sent != _latest)
+            {
+                var next = _latest;
+                await pipe.WriteAsync(System.Text.Encoding.ASCII.GetBytes(next + "\n"));
+                _sent = next;
+            }
+        }
+        // Listen notices a closed bar and reports it.
+        catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException or OperationCanceledException) { }
+        finally { _sending = false; }
+    }
+
     void Close()
     {
-        _pipe?.Dispose();
+        if (_pipe is null) return;
+        _pipe.Dispose();
         _pipe = null;
+        _sent = null;
+        Closed?.Invoke();
     }
 
     /// <summary>Waits for the bar to be gone, because an update can't replace a running program.</summary>

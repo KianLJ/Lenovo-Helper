@@ -59,7 +59,7 @@ public sealed class LenovoLaptop : ILaptop
     public void ReleaseGpu() { lock (_reading) _gpu.Dispose(); }
     public IReadOnlyList<string> ReadGpuApps() { lock (_reading) return Environment.TickCount64 < _keepOffGpuUntil ? [] : _gpu.Apps(); }
 
-    public (int? Cpu, int? Gpu) ReadTemperatures() => (_firmware.CpuCelsius, GetGpuState() == GpuState.Awake ? _firmware.GpuCelsius : null);
+    public (int? Cpu, int? Gpu) ReadTemperatures(bool gpu = true) => (_firmware.CpuCelsius, gpu && GetGpuState() == GpuState.Awake ? _firmware.GpuCelsius : null);
 
     public GpuMode? GetGpuMode() => _firmware.GetGpuMode();
     public KeyboardLight? GetKeyboardLight() => Lighting.Get();

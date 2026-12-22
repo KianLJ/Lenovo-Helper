@@ -10,8 +10,6 @@ namespace LenovoHelper.Taskbar;
 static class Program
 {
     public const string PipeName = "LenovoHelper.Taskbar", ExeName = "LenovoHelperTaskbar";
-    /// <summary>Sent by the bar when the person turns it off from its own menu.</summary>
-    public const string TurnOff = "off";
 
     [STAThread]
     static void Main(string[] args)
@@ -29,17 +27,20 @@ static class Program
         // The watchdog has to be running before anything is hidden.
         using (Process.Start(new ProcessStartInfo(Environment.ProcessPath!, ["--watch", Environment.ProcessId.ToString()]))) { }
         using var bar = new BarForm(Theme.Of(Theme.DarkTaskbar()), Pin.Read());
-        bar.TurnOffRequested += () =>
+        bar.Say += word =>
         {
-            try { pipe.Write(System.Text.Encoding.UTF8.GetBytes(TurnOff + "\n")); }
+            try { pipe.Write(System.Text.Encoding.ASCII.GetBytes(word + "\n")); }
             catch (IOException) { }
-            bar.Close();
+            if (word == BarWords.TurnOff) bar.Close();
         };
         bar.Shown += async (_, _) =>
         {
             bar.Replace();
-            var buffer = new byte[64];
-            try { while (await pipe.ReadAsync(buffer) > 0) { } }
+            try
+            {
+                await foreach (var line in BarWords.Read(pipe))
+                    if (BarStatus.Parse(line) is { } status) bar.ShowStatus(status);
+            }
             catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { }
             if (!bar.IsDisposed) bar.Close();
         };

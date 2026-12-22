@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using LenovoHelper.Hardware;
 
 namespace LenovoHelper.Taskbar;
 
@@ -19,6 +20,7 @@ sealed class BarForm : Form
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out uint process);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessageW(string name);
     [DllImport("user32")] static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32")] static extern bool AllowSetForegroundWindow(int process);
     [DllImport("user32")] static extern bool SetForegroundWindow(nint window);
     [DllImport("user32")] static extern bool RegisterShellHookWindow(nint window);
     [DllImport("user32")] static extern bool DeregisterShellHookWindow(nint window);
@@ -30,7 +32,7 @@ sealed class BarForm : Form
     sealed record OpenWindow(nint Handle, App App, Pin? Pin, BarItem Item);
 
     readonly Theme _theme;
-    readonly BarItem _clock;
+    readonly BarItem _clock, _cpu, _gpu, _battery, _mode;
     readonly ToolTip _tips = new();
     readonly System.Windows.Forms.Timer _minute = new(), _peek = new() { Interval = 1000 }, _refresh = new() { Interval = 100 };
     readonly WinEvent _onForeground, _onShown, _onCloaked;
@@ -40,7 +42,10 @@ sealed class BarForm : Form
     bool _replacing, _tracking;
     int _peekLeft;
 
-    public event Action? TurnOffRequested;
+    BarStatus? _status;
+
+    /// <summary>One of <see cref="BarWords"/>, for Lenovo Helper.</summary>
+    public event Action<string>? Say;
 
     public BarForm(Theme theme, List<Pin> pins)
     {
@@ -59,8 +64,15 @@ sealed class BarForm : Form
         const string start = "\uECA5", quickSettings = "\uE9E9", up = "\uE70E";
         const Keys windows = Keys.LWin;
         // Docked items stack from the edge inwards, and the last one added is the outermost.
+        _cpu = Reading("CPU temperature", "CPU", 56);
+        _gpu = Reading("NVIDIA GPU temperature", "GPU", 58);
+        _battery = Reading("Battery", "Battery", 64);
+        _mode = Item("Power mode", null, null, 118, ShowModes);
+        _mode.Symbol = (g, box) => ModeBars.Draw(g, box, _theme, _status?.Mode);
+        _mode.Shown = false;
         var right = new List<BarItem>
         {
+            _cpu, _gpu, _battery, _mode,
             Item("Show hidden icons", up, null, 36, () => _ = ShowTray()),
             Item("Wi-Fi, sound and other quick settings", quickSettings, null, 40, () => Press(windows, Keys.A)),
         };
@@ -79,7 +91,7 @@ sealed class BarForm : Form
         menu.Items.Add("Task Manager", null, (_, _) => Press(Keys.ControlKey, Keys.ShiftKey, Keys.Escape));
         menu.Items.Add("Show the Windows taskbar for a moment", null, (_, _) => Peek());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Turn this taskbar off", null, (_, _) => TurnOffRequested?.Invoke());
+        menu.Items.Add("Turn this taskbar off", null, (_, _) => Say?.Invoke(BarWords.TurnOff));
         ContextMenuStrip = menu;
 
         ShowTime();
@@ -102,6 +114,43 @@ sealed class BarForm : Form
         item.Clicked += click;
         _tips.SetToolTip(item, name);
         return item;
+    }
+
+    BarItem Reading(string name, string caption, int width)
+    {
+        var item = Item(name, null, null, width, () =>
+        {
+            // Without this the dashboard could open behind the window in front.
+            const int anyProcess = -1;
+            AllowSetForegroundWindow(anyProcess);
+            Say?.Invoke(BarWords.Dashboard);
+        });
+        item.Caption = caption;
+        item.Shown = false;
+        return item;
+    }
+
+    public void ShowStatus(BarStatus status)
+    {
+        bool rearrange = _status is null || _status.Readings != status.Readings || _status.Mode is null != status.Mode is null || _status.Battery is null != status.Battery is null;
+        _status = status;
+        _cpu.SetText(status.Cpu is { } cpu ? $"{cpu} °C" : "–");
+        _gpu.SetText(status.GpuText);
+        _battery.Caption = status.Charging ? "Charging" : "Battery";
+        _battery.SetText($"{status.Battery}%");
+        _mode.SetText(status.Mode?.ToString() ?? "");
+        if (!rearrange) return;
+        _cpu.Shown = _gpu.Shown = status.Readings;
+        _battery.Shown = status is { Readings: true, Battery: not null };
+        _mode.Shown = status.Mode is not null;
+        Arrange();
+    }
+
+    void ShowModes()
+    {
+        if (_status is null) return;
+        var modes = Enum.GetValues<PowerMode>().Where(m => m != PowerMode.Custom || _status.HasCustom).ToArray();
+        ShowMenu(_mode, Array.IndexOf(modes, _status.Mode), [.. modes.Select(m => (m.ToString(), (Action)(() => Say?.Invoke(BarWords.Mode + (int)m))))]);
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -188,7 +237,7 @@ sealed class BarForm : Form
     {
         var item = Item(pin.Name, null, pin.Icon(), IconWidth, pin.Open);
         item.MiddleClicked += pin.Open;
-        if (pin.Own) item.RightClicked += () => ShowMenu(item, ("Unpin", () => Unpin(pin)));
+        if (pin.Own) item.RightClicked += () => ShowMenu(item, -1, ("Unpin", () => Unpin(pin)));
         Controls.Add(item);
         _pins.Add((pin, item));
     }
@@ -240,13 +289,14 @@ sealed class BarForm : Form
         if (w.Pin is null && w.App.Launch is not null) entries.Add(("Pin", () => PinApp(w.App)));
         else if (w.Pin is { Own: true } pin) entries.Add(("Unpin", () => Unpin(pin)));
         entries.Add(("Close window", () => OpenWindows.Close(window)));
-        ShowMenu(w.Item, [.. entries]);
+        ShowMenu(w.Item, -1, [.. entries]);
     }
 
-    void ShowMenu(BarItem item, params (string Text, Action Act)[] entries)
+    void ShowMenu(BarItem item, int ticked, params (string Text, Action Act)[] entries)
     {
-        var menu = new ContextMenuStrip { ShowImageMargin = false };
+        var menu = new ContextMenuStrip { ShowImageMargin = false, ShowCheckMargin = ticked >= 0 };
         foreach (var (text, act) in entries) menu.Items.Add(text, null, (_, _) => BeginInvoke(act));
+        if (ticked >= 0) ((ToolStripMenuItem)menu.Items[ticked]).Checked = true;
         menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
         // A menu only closes on a click elsewhere if its program is in front.
         SetForegroundWindow(Handle);
@@ -257,17 +307,15 @@ sealed class BarForm : Form
     void Arrange()
     {
         int x = S(StartWidth);
-        int room = ClientSize.Width - x - Controls.Cast<Control>().Where(c => c.Dock == DockStyle.Right).Sum(c => c.Width);
+        int room = ClientSize.Width - x - Controls.OfType<BarItem>().Where(c => c.Dock == DockStyle.Right && c.Shown).Sum(c => c.Width);
         var free = _pins.Where(p => _windows.All(w => w.Pin != p.Pin)).ToList();
         // shortcut: past about 35 windows the last ones are cut off, add a scroll or an overflow list if that ever happens
         int width = _windows.Count == 0 ? 0 : Math.Clamp((room - free.Count * S(IconWidth)) / _windows.Count, S(IconWidth), S(WindowWidth));
         void Put(BarItem item, int itemWidth) { item.Bounds = new Rectangle(x, 0, itemWidth, ClientSize.Height); x += itemWidth; }
         foreach (var (pin, item) in _pins)
         {
-            // Asking "Visible" back would say no while the bar itself is hidden.
-            bool show = free.Any(f => f.Pin == pin);
-            item.Visible = show;
-            if (show) Put(item, S(IconWidth));
+            item.Shown = free.Any(f => f.Pin == pin);
+            if (item.Shown) Put(item, S(IconWidth));
             foreach (var w in _windows.Where(w => w.Pin == pin)) Put(w.Item, width);
         }
         foreach (var w in _windows.Where(w => w.Pin is null)) Put(w.Item, width);
@@ -316,6 +364,7 @@ sealed class BarForm : Form
         if (Visible != visible)
         {
             Visible = visible;
+            Say?.Invoke(visible ? BarWords.Shown : BarWords.Hidden);
             // Nothing is followed while a full-screen game hides the bar.
             if (visible) RefreshWindows();
         }
@@ -424,10 +473,23 @@ sealed class BarItem : Control
     readonly Theme _theme;
     readonly string? _glyph;
     readonly Image? _icon;
-    string _text = "";
-    bool _hover, _inFront;
+    static readonly Font Small = new("Segoe UI", 8f);
+    string _text = "", _caption = "";
+    bool _hover, _inFront, _shown = true;
 
     public event Action? Clicked, RightClicked, MiddleClicked;
+
+    /// <summary>A small label above the text.</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public string Caption { get => _caption; set { if (_caption == value) return; _caption = value; Invalidate(); } }
+
+    /// <summary>Draws a symbol left of the text.</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public Action<Graphics, Rectangle>? Symbol { get; set; }
+
+    /// <summary>Like "Visible", which would also say no while the whole bar is hidden.</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool Shown { get => _shown; set { _shown = value; Visible = value; } }
 
     /// <summary>Shows its name next to the icon, and a line below that says it is open.</summary>
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
@@ -492,6 +554,18 @@ sealed class BarItem : Control
             bool named = IsWindow && Width >= size * 3;
             g.DrawImage(_icon, named ? gap : (Width - size) / 2, (Height - size) / 2, size, size);
             if (named) TextRenderer.DrawText(g, AccessibleName, Font, new Rectangle(size + gap + gap / 2, 0, Width - size - gap * 2, Height), _theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+        }
+        else if (Symbol is not null)
+        {
+            int size = DeviceDpi / 96 * 16, gap = 10 * DeviceDpi / 96;
+            Symbol(g, new Rectangle(gap, (Height - size) / 2, size, size));
+            TextRenderer.DrawText(g, _text, Font, new Rectangle(gap + size + gap / 2, 0, Width - size - gap * 2, Height), _theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        }
+        else if (_caption.Length > 0)
+        {
+            int row = Height * 3 / 8, top = Height / 2 - row;
+            TextRenderer.DrawText(g, _caption, Small, new Rectangle(0, top, Width, row), _theme.Muted, centre);
+            TextRenderer.DrawText(g, _text, Font, new Rectangle(0, top + row, Width, row), _theme.Text, centre);
         }
         else if (_glyph is not null) TextRenderer.DrawText(g, _glyph, Symbols, ClientRectangle, _theme.Text, centre);
         // An app without an icon still needs to be recognisable.

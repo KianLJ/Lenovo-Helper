@@ -5,7 +5,7 @@ sealed class FakeLaptop : ILaptop
 {
     public PowerMode Mode = PowerMode.Balanced;
     public bool Limit = true, IgnoreChanges;
-    public int Rate = 165, Stops, GpuReads, GpuReleases;
+    public int Rate = 165, Stops, HeatReads, GpuReads, GpuReleases;
     public GpuState Gpu = GpuState.Awake;
     public BatteryInfo Battery = new(98, true, false, 57.3, 58.5, 60, 92, 13.31, 0, null, null, "LiP");
 
@@ -39,7 +39,7 @@ sealed class FakeLaptop : ILaptop
     public void SetKeyboardLight(KeyboardLight light) { if (!IgnoreChanges) Light = light; }
     public bool? GetWindowsKeyLock() => KeyLock;
     public void SetWindowsKeyLock(bool locked) { if (!IgnoreChanges) KeyLock = locked; }
-    public (int? Cpu, int? Gpu) ReadTemperatures() => Heat;
+    public (int? Cpu, int? Gpu) ReadTemperatures(bool gpu = true) { HeatReads++; return gpu ? Heat : (Heat.Cpu, null); }
     public int[] GetRefreshRates() => [60, 165];
     public int? GetRefreshRate() => Rate;
     public void SetRefreshRate(int hz) { if (!IgnoreChanges) Rate = hz; }

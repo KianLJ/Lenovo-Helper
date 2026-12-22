@@ -21,7 +21,7 @@ sealed class AdvancedForm : Form
     GpuMode? _gpuMode;
     int _y;
 
-    public AdvancedForm(Theme theme, Controller controller, Settings settings, Recorder recorder, Func<Task<string>> checkForUpdate, Func<bool, string?> setTaskbar)
+    public AdvancedForm(Theme theme, Controller controller, Settings settings, Recorder recorder, Func<Task<string>> checkForUpdate, Func<bool, string?> setTaskbar, Action taskbarReadingsChanged)
     {
         (_theme, _controller, _settings, _recorder) = (theme, controller, settings, recorder);
         Text = "Advanced";
@@ -75,7 +75,8 @@ sealed class AdvancedForm : Form
             ShowTaskbar(settings.Taskbar);
             _status!.Text = problem ?? (on ? "Taskbar on" : "The Windows taskbar is back");
         });
-        Note("Its arrow opens the tray icons. Right-click the bar to turn it off.");
+        Toggle("Show temperatures and battery on it", settings.TaskbarReadings, on => { settings.TaskbarReadings = on; taskbarReadingsChanged(); Saved(); }, instant: true);
+        Note("Reads every 5 seconds, but not behind full-screen apps. Right-click the bar to turn it off.");
 
         Heading("Updates");
         Toggle("Install updates automatically", settings.AutoUpdate, on => { settings.AutoUpdate = on; Saved(); }, instant: true);
