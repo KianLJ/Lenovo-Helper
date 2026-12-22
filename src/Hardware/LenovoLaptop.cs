@@ -32,6 +32,11 @@ public sealed class LenovoLaptop : ILaptop
     public IReadOnlyDictionary<PowerLimit, LimitRange>? GetLimitRanges() => _firmware.GetLimitRanges();
     public int? GetLimit(PowerLimit limit) => _firmware.GetLimit(limit);
     public void SetLimit(PowerLimit limit, int value) => _firmware.SetLimit(limit, value);
+    public FanPoints? GetFanPoints() => _firmware.GetFanPoints();
+    public void SetFanCurve(int[] steps) => _firmware.SetFanCurve(steps);
+    public static FanPoints? ParseFanPoints(List<(int Mode, int Fan, int Sensor, int[] Rpm, int[] Celsius)> rows) => LenovoFirmware.Points(rows);
+    public static FanPoints? ReadFanPoints() => LenovoFirmware.ReadFanPoints();
+    public static byte[] FanTable(int[] steps) => LenovoFirmware.FanTable(steps);
     public int? ReadCpuFan() => _firmware.CpuFanRpm;
     public static IReadOnlyDictionary<PowerLimit, LimitRange>? LimitRanges(List<(uint Id, int Min, int Max, int Default)> data, List<(uint Id, int Value)> steps) => LenovoFirmware.Ranges(data, steps);
     public bool? GetChargeLimit() => ChargeLimit.Get();

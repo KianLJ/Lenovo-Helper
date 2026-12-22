@@ -23,6 +23,10 @@ sealed class FakeLaptop : ILaptop
     };
     public int? GetLimit(PowerLimit limit) => Limits.TryGetValue(limit, out int value) ? value : 1;
     public void SetLimit(PowerLimit limit, int value) { if (limit != Stuck) Limits[limit] = value; }
+    public int[]? Curve;
+    public FanPoints? GetFanPoints() => new([50, 57, 71, 85, 88, 90, 95, 97, 99, 100], [35, 40, 50, 60, 64, 72, 75, 75, 97, 100],
+        [0, 1200, 1700, 2200, 2600, 3300, 3800, 4300, 4600, 4700], [0, 1500, 2100, 2500, 2900, 3500, 4100, 4600, 4900, 5200]);
+    public void SetFanCurve(int[] steps) => Curve = steps;
     public int? ReadCpuFan() => Fan;
     public bool? GetChargeLimit() => Limit;
     public void SetChargeLimit(bool on) { if (!IgnoreChanges) Limit = on; }

@@ -16,6 +16,29 @@ public sealed record LimitRange(int Min, int Max, int Default, int[]? Steps = nu
     public bool Allows(int value) => value >= Min && value <= Max && Steps?.Contains(value) != false;
 }
 
+/// <summary>
+/// The firmware's ten fan curve points. A curve gives each point a step from 1 to 10, and the firmware turns a step into
+/// a speed for each fan. Both fans follow the same curve.
+/// </summary>
+public sealed record FanPoints(int[] CpuCelsius, int[] GpuCelsius, int[] CpuRpm, int[] GpuRpm)
+{
+    public const int Count = 10;
+
+    public static int[] Default => [.. Enumerable.Range(1, Count)];
+
+    /// <summary>From 85 °C a curve can't be slower than Lenovo's, and from 70 °C the fans can't be off.</summary>
+    public int[] Minimum { get; } = [.. CpuCelsius.Select((celsius, i) => celsius >= 85 ? i + 1 : celsius >= 70 ? Math.Min(2, i + 1) : 1)];
+
+    public bool Allows(int[] steps) => steps.Length == Count && steps.Select((s, i) => s >= Minimum[i] && s <= Count && (i == 0 || s >= steps[i - 1])).All(ok => ok);
+
+    /// <summary>Moves one point, and any others needed so that hotter never means slower.</summary>
+    public int[] With(int[] steps, int point, int step)
+    {
+        step = Math.Clamp(step, Minimum[point], Count);
+        return [.. steps.Select((s, i) => i == point ? step : i < point ? Math.Min(s, step) : Math.Max(s, step))];
+    }
+}
+
 /// <summary>Capacities in Wh, power in W (negative while draining). Null means the battery did not report it.</summary>
 public sealed record BatteryInfo(
     double Percent, bool OnMains, bool Charging, double? Remaining, double? Full, double? Design,
@@ -63,6 +86,11 @@ public interface ILaptop : IDisposable
 
     /// <summary>A cheap reading for the background history. The GPU is null unless it is already awake.</summary>
     (int? Cpu, int? Gpu) ReadTemperatures();
+
+    /// <summary>Null means this laptop has no fan curve this app understands.</summary>
+    FanPoints? GetFanPoints();
+    /// <summary>Only has an effect in Custom mode. The firmware offers no way to read the curve back.</summary>
+    void SetFanCurve(int[] steps);
 
     int? ReadCpuFan();
 

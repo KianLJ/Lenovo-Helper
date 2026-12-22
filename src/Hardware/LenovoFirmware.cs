@@ -9,7 +9,7 @@ sealed class LenovoFirmware : IDisposable
     const uint CpuFan = 0x04030001, GpuFan = 0x04030002, CpuTemp = 0x05040000;
 
     readonly Lock _lock = new();
-    readonly ManagementObject? _gameZone, _other;
+    readonly ManagementObject? _gameZone, _other, _fan;
     readonly ManagementEventWatcher? _watcher;
 
     public event Action? ModeChanged;
@@ -18,6 +18,7 @@ sealed class LenovoFirmware : IDisposable
     {
         _gameZone = First("LENOVO_GAMEZONE_DATA");
         _other = First("LENOVO_OTHER_METHOD");
+        _fan = First("LENOVO_FAN_METHOD");
         if (_gameZone is null) return;
         try
         {
@@ -52,7 +53,7 @@ sealed class LenovoFirmware : IDisposable
 
     void Send(string method, string parameter, uint value) => Send(_gameZone, method, (parameter, value));
 
-    void Send(ManagementObject? target, string method, params (string Name, uint Value)[] parameters)
+    void Send(ManagementObject? target, string method, params (string Name, object Value)[] parameters)
     {
         if (target is null) throw new InvalidOperationException("Lenovo's controls aren't available.");
         lock (_lock)
@@ -101,6 +102,48 @@ sealed class LenovoFirmware : IDisposable
             ranges[limit] = range;
         }
         return ranges;
+    }
+
+    FanPoints? _fanPoints;
+
+    public FanPoints? GetFanPoints() => _fan is null ? null : _fanPoints ??= ReadFanPoints();
+
+    /// <summary>Works without admin rights, unlike changing the curve.</summary>
+    public static FanPoints? ReadFanPoints()
+    {
+        try
+        {
+            static int[] Numbers(object value) => [.. ((Array)value).Cast<object>().Select(Convert.ToInt32)];
+            var rows = Rows("LENOVO_FAN_TABLE_DATA", r => (Mode: Convert.ToInt32(r["Mode"]), Fan: Convert.ToInt32(r["Fan_Id"]), Sensor: Convert.ToInt32(r["Sensor_ID"]), Rpm: Numbers(r["FanTable_Data"]), Celsius: Numbers(r["SensorTable_Data"])));
+            return Points(rows);
+        }
+        catch (Exception e) when (e is ManagementException or UnauthorizedAccessException or InvalidCastException or NullReferenceException) { return null; }
+    }
+
+    public static FanPoints? Points(List<(int Mode, int Fan, int Sensor, int[] Rpm, int[] Celsius)> rows)
+    {
+        const int custom = (int)PowerMode.Custom;
+        var cpu = rows.FirstOrDefault(r => r is { Mode: custom, Fan: 1, Sensor: 4 });
+        var gpu = rows.FirstOrDefault(r => r is { Mode: custom, Fan: 2, Sensor: 5 });
+        static bool Rises(int[]? values) => values?.Length == FanPoints.Count && values.Zip(values.Skip(1)).All(p => p.Second >= p.First);
+        // The safety rules rely on the top points covering the hot end, so anything unexpected means no curve.
+        if (!Rises(cpu.Rpm) || !Rises(cpu.Celsius) || !Rises(gpu.Rpm) || !Rises(gpu.Celsius) || cpu.Celsius[^1] is < 85 or > 110 || cpu.Rpm[1] <= 0) return null;
+        return new FanPoints(cpu.Celsius, gpu.Celsius, cpu.Rpm, gpu.Rpm);
+    }
+
+    /// <summary>The firmware's 64-byte table: a mode byte of 1, a fan byte and a length that stay 0, then ten 16-bit steps.</summary>
+    public static byte[] FanTable(int[] steps)
+    {
+        var table = new byte[64];
+        table[0] = 1;
+        for (int i = 0; i < FanPoints.Count; i++) table[6 + i * 2] = (byte)steps[i];
+        return table;
+    }
+
+    public void SetFanCurve(int[] steps)
+    {
+        if (GetFanPoints()?.Allows(steps) != true) throw new ArgumentOutOfRangeException(nameof(steps));
+        Send(_fan, "Fan_Set_Table", ("FanTable", FanTable(steps)));
     }
 
     public int? GetLimit(PowerLimit limit) => Feature((uint)limit);
@@ -170,6 +213,7 @@ sealed class LenovoFirmware : IDisposable
         _watcher?.Dispose();
         _gameZone?.Dispose();
         _other?.Dispose();
+        _fan?.Dispose();
     }
 }
 

@@ -101,12 +101,31 @@ static class Tests
         var history = LaptopHistory("""<R xmlns="x"><HistoryEntry LocalStartDate="2025-10-20T01:38:00" FullChargeCapacity="58079"/><HistoryEntry LocalStartDate="2025-10-27T01:38:00" FullChargeCapacity="0"/></R>""");
         Check(history is [{ Date: "2025-10-20", Full: 58.079 }], "battery history skips empty entries");
         UpdateRules();
+        CurveRules();
         await CustomRules();
         await GameRules();
         InstalledGameRules();
         HeatRules();
         SamplerRules();
         WatcherRules();
+    }
+
+    static void CurveRules()
+    {
+        var fans = new FakeLaptop().GetFanPoints()!;
+        Check(fans.Minimum.SequenceEqual([1, 1, 2, 4, 5, 6, 7, 8, 9, 10]), "hot points keep Lenovo's fan speed as their minimum");
+        Check(fans.Allows(FanPoints.Default) && fans.Allows([10, 10, 10, 10, 10, 10, 10, 10, 10, 10]), "the default and full speed are allowed");
+        Check(!fans.Allows([1, 2, 1, 4, 5, 6, 7, 8, 9, 10]) && !fans.Allows([1, 2, 3, 3, 5, 6, 7, 8, 9, 10]) && !fans.Allows([5, 4, 4, 4, 5, 6, 7, 8, 9, 10]) && !fans.Allows([1, 2, 3]) && !fans.Allows([1, 2, 3, 4, 5, 6, 7, 8, 9, 11]), "slow, falling, short and too fast curves are refused");
+        Check(fans.With(FanPoints.Default, 1, 6).SequenceEqual([1, 6, 6, 6, 6, 6, 7, 8, 9, 10]) && fans.With([5, 5, 5, 5, 5, 6, 7, 8, 9, 10], 2, 0).SequenceEqual([2, 2, 2, 5, 5, 6, 7, 8, 9, 10]), "moving a point takes the others along");
+        var random = new Random(1);
+        int[] steps = FanPoints.Default;
+        bool always = true;
+        for (int i = 0; i < 2000; i++) always &= fans.Allows(steps = fans.With(steps, random.Next(10), random.Next(-3, 15)));
+        Check(always, "no way of moving points makes an unsafe curve");
+        Check(LenovoLaptop.FanTable([1, 1, 2, 4, 5, 6, 7, 8, 9, 10]) is { Length: 64 } table && table.Take(26).SequenceEqual(new byte[] { 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 2, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8, 0, 9, 0, 10, 0 }) && table.Skip(26).All(b => b == 0), "the firmware's table layout");
+        Check(LenovoLaptop.ParseFanPoints([(255, 1, 4, fans.CpuRpm, fans.CpuCelsius), (255, 2, 5, fans.GpuRpm, fans.GpuCelsius)]) is not null
+            && LenovoLaptop.ParseFanPoints([(255, 1, 4, fans.CpuRpm, fans.CpuCelsius)]) is null
+            && LenovoLaptop.ParseFanPoints([(255, 1, 4, [1, 2], [50, 60]), (255, 2, 5, fans.GpuRpm, fans.GpuCelsius)]) is null, "unexpected fan data means no curve");
     }
 
     static async Task CustomRules()
@@ -153,8 +172,13 @@ static class Tests
         for (int i = 0; i < 5; i++) await custom.Tick();
         Check(laptop.Mode == PowerMode.Quiet && custom.SecondsLeft is null, "choosing another mode ends the trial and stays");
 
-        await custom.Try(Limits());
-        Check(custom.Keep().Ok && new Settings(path).CustomLimits?[PowerLimit.GpuWatts] == 85, "kept limits are saved");
+        int[] curve = [1, 1, 5, 5, 5, 6, 7, 8, 9, 10];
+        Check(laptop.Curve!.SequenceEqual(FanPoints.Default), "without a curve of your own, Lenovo's is used");
+        laptop.Curve = null;
+        Check(!(await custom.Try(Limits(), [1, 1, 1, 1, 1, 1, 1, 1, 1, 1])).Ok && laptop is { Mode: PowerMode.Quiet, Curve: null }, "a curve that is too slow never reaches the laptop");
+        await custom.Try(Limits(), curve);
+        Check(custom.Keep().Ok && laptop.Curve!.SequenceEqual(curve) && new Settings(path).FanCurve!.SequenceEqual(curve), "a kept fan curve is applied and saved");
+        Check(new Settings(path).CustomLimits?[PowerLimit.GpuWatts] == 85, "kept limits are saved");
         for (int i = 0; i < 5; i++) await custom.Tick();
         Check(laptop.Mode == PowerMode.Custom, "kept limits stay on");
         laptop.Heat = (92, 51);
@@ -425,6 +449,7 @@ static class Tests
 
     static void Live()
     {
+        Console.WriteLine($"Fan curve: {(LenovoLaptop.ReadFanPoints() is { } f ? $"CPU {string.Join("/", f.CpuCelsius)} C at {string.Join("/", f.CpuRpm)} rpm, GPU {string.Join("/", f.GpuCelsius)} C at {string.Join("/", f.GpuRpm)} rpm, lowest steps {string.Join("/", f.Minimum)}" : "not offered")}");
         var watch = Stopwatch.StartNew();
         var games = InstalledGames.Find();
         Console.WriteLine($"{games.Count} installed games, found in {watch.ElapsedMilliseconds} ms");

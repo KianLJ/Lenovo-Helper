@@ -17,6 +17,7 @@ sealed class CustomMode : IDisposable
     readonly Func<bool> _onMains;
     readonly System.Windows.Forms.Timer _timer = new();
     IReadOnlyDictionary<PowerLimit, int>? _trial;
+    int[]? _trialCurve;
     int _bad;
     bool _busy;
 
@@ -27,6 +28,8 @@ sealed class CustomMode : IDisposable
 
     /// <summary>Null when no trial is running.</summary>
     public int? SecondsLeft { get; private set; }
+    /// <summary>The newest temperature and fan speed from a trial.</summary>
+    public string Reading { get; private set; } = "";
 
     public CustomMode(ILaptop laptop, Controller controller, Settings settings, Func<bool> onMains)
     {
@@ -34,15 +37,15 @@ sealed class CustomMode : IDisposable
         _timer.Tick += async (_, _) => await Tick();
     }
 
-    public async Task<Outcome> Try(IReadOnlyDictionary<PowerLimit, int> limits)
+    public async Task<Outcome> Try(IReadOnlyDictionary<PowerLimit, int> limits, int[]? curve = null)
     {
         if (_busy || _trial is not null) return new Outcome(false, "A trial is already running");
         _busy = true;
         try
         {
-            var result = await _controller.TryLimits(limits);
+            var result = await _controller.TryCustom(limits, curve);
             if (!result.Ok) return result;
-            (_trial, SecondsLeft) = (limits, TrialSeconds);
+            (_trial, _trialCurve, SecondsLeft, Reading) = (limits, curve, TrialSeconds, "");
             Start(SecondMs);
             Changed?.Invoke();
             return result;
@@ -54,6 +57,7 @@ sealed class CustomMode : IDisposable
     {
         if (_trial is null) return new Outcome(false, "The trial is over");
         _settings.CustomLimits = new(_trial);
+        _settings.FanCurve = _trialCurve;
         (_trial, SecondsLeft) = (null, null);
         Start(GuardMs);
         Changed?.Invoke();
@@ -61,7 +65,7 @@ sealed class CustomMode : IDisposable
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new Outcome(false, $"Works until you quit, but couldn't be saved: {e.Message}"); }
     }
 
-    public Task CancelTrial() => _trial is null ? Task.CompletedTask : Leave("The new limits weren't kept.");
+    public Task CancelTrial() => _trial is null ? Task.CompletedTask : Leave("The new settings weren't kept.");
 
     /// <summary>Call when the power mode may have changed. A trial checks the mode itself.</summary>
     public void OnMode(PowerMode? mode)
@@ -103,7 +107,7 @@ sealed class CustomMode : IDisposable
             if (SecondsLeft is { } left)
             {
                 SecondsLeft = left - 1;
-                if (left <= 1) { await Leave("The new limits weren't kept."); return; }
+                if (left <= 1) { await Leave("The new settings weren't kept."); return; }
                 Changed?.Invoke();
                 if (SecondsLeft % TrialReadingSeconds != 0) return;
             }
@@ -118,6 +122,7 @@ sealed class CustomMode : IDisposable
                 Changed?.Invoke();
                 return;
             }
+            Reading = $"CPU {Format.Celsius(heat.Cpu)}, {Format.Rpm(fan)}.";
             _bad = IsUnsafe(heat.Cpu, heat.Gpu, fan, _trial ?? _settings.CustomLimits) ? _bad + 1 : 0;
             if (_bad >= BadReadings) await Leave("The laptop ran too hot, or its temperature couldn't be read.");
         }

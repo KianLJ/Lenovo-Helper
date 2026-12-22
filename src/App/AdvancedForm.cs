@@ -55,7 +55,7 @@ sealed class AdvancedForm : Form
         var more = new Panel();
         var games = Style.Button(theme, "Game profiles");
         games.Click += (_, _) => GamesRequested?.Invoke();
-        var limits = Style.Button(theme, "Custom power limits");
+        var limits = Style.Button(theme, "Custom mode");
         limits.Click += (_, _) => LimitsRequested?.Invoke();
         more.Controls.AddRange([games, limits]);
         Row("More settings", more);

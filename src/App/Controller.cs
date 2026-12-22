@@ -24,8 +24,8 @@ sealed class Controller(ILaptop laptop, Settings settings)
     public Task<AdvancedState> ReadAdvanced() => Task.Run(() => new AdvancedState(laptop.GetGpuMode(), laptop.GetKeyboardLight(), laptop.GetWindowsKeyLock(), laptop.GetRefreshRates()));
 
     public Task<Outcome> SetMode(PowerMode mode) => Run(() => ApplyMode(mode));
-    public Task<Outcome> TryLimits(IReadOnlyDictionary<PowerLimit, int> limits) => Run(() => ApplyCustom(limits));
-    public Task<IReadOnlyDictionary<PowerLimit, LimitRange>?> ReadLimitRanges() => Task.Run(laptop.GetLimitRanges);
+    public Task<Outcome> TryCustom(IReadOnlyDictionary<PowerLimit, int> limits, int[]? curve) => Run(() => ApplyCustom(limits, curve));
+    public Task<(IReadOnlyDictionary<PowerLimit, LimitRange>? Limits, FanPoints? Fans)> ReadCustomOptions() => Task.Run(() => (laptop.GetLimitRanges(), laptop.GetFanPoints()));
     /// <summary>Custom mode only becomes a choice once some limits have been tried and kept.</summary>
     public bool HasCustom => settings.CustomLimits is not null;
     public (PowerMode, string)[] Modes => [.. Enum.GetValues<PowerMode>().Where(m => m != PowerMode.Custom || HasCustom).Select(m => (m, m.ToString()))];
@@ -131,12 +131,15 @@ sealed class Controller(ILaptop laptop, Settings settings)
         _ => ("GPU temperature limit", "°C"),
     };
 
-    Outcome ApplyCustom(IReadOnlyDictionary<PowerLimit, int>? limits)
+    /// <param name="curve">Null uses Lenovo's own.</param>
+    Outcome ApplyCustom(IReadOnlyDictionary<PowerLimit, int>? limits, int[]? curve)
     {
         if (limits is null) return new Outcome(false, "Set up Custom mode in Advanced first");
         if (laptop.GetLimitRanges() is not { } ranges) return new Outcome(false, "This laptop didn't report adjustable limits");
         if (ranges.Any(r => !limits.TryGetValue(r.Key, out int value) || !r.Value.Allows(value)) || limits[PowerLimit.CpuBoost] < limits[PowerLimit.CpuSustained])
             return new Outcome(false, "These limits aren't allowed on this laptop. Set them again in Advanced");
+        var fans = laptop.GetFanPoints();
+        if (curve is not null && fans?.Allows(curve) != true) return new Outcome(false, "This fan curve isn't allowed on this laptop. Set it again in Advanced");
         if (laptop.ReadBattery()?.OnMains != true) return new Outcome(false, "Custom mode only works while plugged in");
 
         Outcome result;
@@ -150,6 +153,8 @@ sealed class Controller(ILaptop laptop, Settings settings)
                 if (!Apply(() => laptop.SetLimit(limit, limits[limit]), () => laptop.GetLimit(limit) == limits[limit], name).Ok)
                     result = new Outcome(false, $"{name} stayed at {laptop.GetLimit(limit)?.ToString() ?? "an unknown"} {unit} instead of {limits[limit]} {unit}");
             }
+            // Always sent, so a curve from another program or an earlier trial can't linger.
+            if (result.Ok && fans is not null) laptop.SetFanCurve(curve ?? FanPoints.Default);
         }
         catch (Exception e) { result = new Outcome(false, $"Custom mode didn't work: {e.Message}"); }
         if (result.Ok) return result;
@@ -157,7 +162,7 @@ sealed class Controller(ILaptop laptop, Settings settings)
         return new Outcome(false, $"{result.Text}. {(ApplyMode(PowerMode.Balanced).Ok ? "Back to Balanced" : "Press Fn+Q to change mode")}");
     }
 
-    Outcome ApplyMode(PowerMode mode) => mode == PowerMode.Custom ? ApplyCustom(settings.CustomLimits) : Apply(() => laptop.SetMode(mode), () => laptop.GetMode() == mode, mode.ToString());
+    Outcome ApplyMode(PowerMode mode) => mode == PowerMode.Custom ? ApplyCustom(settings.CustomLimits, settings.FanCurve) : Apply(() => laptop.SetMode(mode), () => laptop.GetMode() == mode, mode.ToString());
     Outcome ApplyRate(int hz) => Apply(() => laptop.SetRefreshRate(hz), () => laptop.GetRefreshRate() == hz, $"{hz} Hz");
 
     Outcome ApplyKeyLock(bool locked) => Apply(() => laptop.SetWindowsKeyLock(locked), () => laptop.GetWindowsKeyLock() == locked, locked ? "Windows key locked" : "Windows key unlocked");
