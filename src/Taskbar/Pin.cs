@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using Microsoft.Win32;
 
 namespace LenovoHelper.Taskbar;
@@ -9,10 +10,36 @@ sealed class Pin(string shortcut, bool own = false)
     (string Target, string Arguments, string? AppId)? _link;
 
     public string Name { get; } = Path.GetFileNameWithoutExtension(shortcut);
-    /// <summary>Pinned from this bar, so it can also be unpinned here. Windows doesn't let other programs change its own pins.</summary>
+    /// <summary>Pinned from this bar. The others come from Windows, which doesn't let other programs change its own pins.</summary>
     public bool Own => own;
+    string Key => (own ? "own/" : "") + Path.GetFileName(shortcut);
 
-    static string OwnFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"LenovoHelper\Pins");
+    /// <summary>The order chosen on this bar, and the pins from Windows that were unpinned here.</summary>
+    sealed record Layout(string[] Order, string[] Hidden);
+
+    /// <summary>Tests use another folder, so they leave the real pins alone.</summary>
+    public static string Folder { get; set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LenovoHelper");
+    static string OwnFolder => Path.Combine(Folder, "Pins");
+    static string LayoutFile => Path.Combine(Folder, "taskbar.json");
+
+    static Layout Load()
+    {
+        try { if (JsonSerializer.Deserialize<Layout>(File.ReadAllText(LayoutFile)) is { Order: not null, Hidden: not null } layout) return layout; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
+        return new([], []);
+    }
+
+    static bool Save(Layout layout)
+    {
+        try { Directory.CreateDirectory(Folder); File.WriteAllText(LayoutFile, JsonSerializer.Serialize(layout)); return true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    public static void SaveOrder(IEnumerable<Pin> pins) => Save(Load() with { Order = [.. pins.Select(p => p.Key)] });
+
+    /// <summary>Puts pins in the saved order without the hidden ones. New ones go last.</summary>
+    public static List<Pin> Arrange(List<Pin> pins, string[] order, string[] hidden) =>
+        [.. pins.Where(p => !hidden.Contains(p.Key)).OrderBy(p => Array.IndexOf(order, p.Key) is var at && at < 0 ? int.MaxValue : at)];
 
     public static List<Pin> Read()
     {
@@ -20,7 +47,11 @@ sealed class Pin(string shortcut, bool own = false)
         using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband");
         var pins = Directory.Exists(folder) ? Order(Directory.GetFiles(folder, "*.lnk"), key?.GetValue("Favorites") as byte[] ?? []) : [];
         if (Directory.Exists(OwnFolder)) pins.AddRange(new DirectoryInfo(OwnFolder).GetFiles("*.lnk").OrderBy(f => f.CreationTimeUtc).Select(f => new Pin(f.FullName, own: true)));
-        return pins;
+        var layout = Load();
+        // Forgets one that was also unpinned in Windows, so that pinning it there again brings it back.
+        var hidden = layout.Hidden.Where(key => pins.Any(p => p.Key == key)).ToArray();
+        if (hidden.Length != layout.Hidden.Length) Save(layout with { Hidden = hidden });
+        return Arrange(pins, layout.Order, hidden);
     }
 
     /// <summary>Windows keeps the order in an undocumented list, where each shortcut's file name appears in turn. Unlisted ones go last.</summary>
@@ -45,9 +76,14 @@ sealed class Pin(string shortcut, bool own = false)
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException) { return null; }
     }
 
+    /// <summary>Takes it off this bar. A pin from Windows stays on Windows' own taskbar.</summary>
     public bool Remove()
     {
-        if (!Own) return false;
+        if (!Own)
+        {
+            var layout = Load();
+            return Save(layout with { Hidden = [.. layout.Hidden, Key] });
+        }
         try { File.Delete(shortcut); return true; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }

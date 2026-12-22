@@ -42,6 +42,10 @@ sealed class BarForm : Form
     readonly WinEvent _onForeground, _onShown, _onCloaked;
     readonly List<(Pin Pin, BarItem Item)> _pins = [];
     readonly List<OpenWindow> _windows = [];
+    /// <summary>Pins and windows from left to right. A pin whose app is open is hidden just before its first window.</summary>
+    readonly List<BarItem> _order = [];
+    BarItem? _dragged;
+    int _appsLeft;
     nint _foregroundHook, _shownHook, _cloakedHook;
     bool _replacing, _tracking;
     int _peekLeft;
@@ -229,7 +233,11 @@ sealed class BarForm : Form
             item.MouseDown += (_, _) => HidePreview();
             item.MiddleClicked += () => OpenAnother(window);
             item.RightClicked += () => ShowMenu(window);
+            Movable(item);
             Controls.Add(item);
+            // Next to the app's other windows, or where its pin is, or else at the end.
+            var beside = _windows.LastOrDefault(w => pin is not null && w.Pin == pin)?.Item ?? _pins.Find(p => p.Pin == pin).Item;
+            _order.Insert(beside is null ? _order.Count : _order.IndexOf(beside) + 1, item);
             _windows.Add(new(window, app, pin, item));
         }
         foreach (var w in _windows) ShowTitle(w);
@@ -277,8 +285,10 @@ sealed class BarForm : Form
     {
         var item = Item(pin.Name, null, pin.Icon(), IconWidth, pin.Open);
         item.MiddleClicked += pin.Open;
-        if (pin.Own) item.RightClicked += () => ShowMenu(item, -1, ("Unpin", () => Unpin(pin)));
+        item.RightClicked += () => ShowMenu(item, -1, ("Unpin", () => Unpin(pin)));
+        Movable(item);
         Controls.Add(item);
+        _order.Add(item);
         _pins.Add((pin, item));
     }
 
@@ -296,6 +306,34 @@ sealed class BarForm : Form
         if (Pin.Add(app) is not { } pin) return;
         AddPin(pin);
         MatchPins();
+        SaveOrder();
+    }
+
+    void SaveOrder() => Pin.SaveOrder(_pins.OrderBy(p => _order.IndexOf(p.Item)).Select(p => p.Pin));
+
+    void Movable(BarItem item)
+    {
+        item.Dragged += left => Drag(item, left);
+        item.Dropped += () =>
+        {
+            _dragged = null;
+            Arrange();
+            SaveOrder();
+        };
+    }
+
+    void Drag(BarItem item, int left)
+    {
+        if (_dragged != item) { HidePreview(); item.BringToFront(); }
+        _dragged = item;
+        var others = _order.Where(i => i.Shown && i != item).ToList();
+        item.Left = Math.Clamp(left, _appsLeft, _appsLeft + others.Sum(i => i.Width));
+        // Measured as if the others were closed up, so that making room doesn't change the answer.
+        int x = _appsLeft;
+        var next = others.Find(i => { int middle = x + i.Width / 2; x += i.Width; return item.Left < middle; });
+        _order.Remove(item);
+        _order.Insert(next is null ? _order.Count : _order.IndexOf(next), item);
+        Arrange();
     }
 
     void MatchPins()
@@ -311,6 +349,8 @@ sealed class BarForm : Form
     void Discard(BarItem item)
     {
         _tips.SetToolTip(item, null);
+        _order.Remove(item);
+        if (_dragged == item) _dragged = null;
         Controls.Remove(item);
         item.Dispose();
     }
@@ -327,7 +367,7 @@ sealed class BarForm : Form
         if (_windows.Find(w => w.Handle == window) is not { } w) return;
         List<(string, Action)> entries = [("Open another window", () => OpenAnother(window))];
         if (w.Pin is null && w.App.Launch is not null) entries.Add(("Pin", () => PinApp(w.App)));
-        else if (w.Pin is { Own: true } pin) entries.Add(("Unpin", () => Unpin(pin)));
+        else if (w.Pin is { } pin) entries.Add(("Unpin", () => Unpin(pin)));
         entries.Add(("Close window", () => OpenWindows.Close(window)));
         ShowMenu(w.Item, -1, [.. entries]);
     }
@@ -344,7 +384,6 @@ sealed class BarForm : Form
         menu.Show(item, Point.Empty, ToolStripDropDownDirection.AboveRight);
     }
 
-    /// <summary>An open window takes the place of its pin; the rest follow in the order they were opened.</summary>
     void Arrange()
     {
         // Also called while the bar is still being built.
@@ -356,15 +395,22 @@ sealed class BarForm : Form
         int used = S(StartWidth) + free.Count * S(IconWidth) + _windows.Count * width;
         // Centred on the screen, but pushed left once it would reach the readings.
         int x = _status?.Centred == true ? Math.Max(0, Math.Min((ClientSize.Width - used) / 2, ClientSize.Width - right - used)) : 0;
-        void Put(BarItem item, int itemWidth) { item.Bounds = new Rectangle(x, 0, itemWidth, ClientSize.Height); x += itemWidth; }
+        void Put(BarItem item, int itemWidth)
+        {
+            // A button being dragged follows the mouse, and only its place is kept free.
+            item.Bounds = new Rectangle(item == _dragged ? item.Left : x, 0, itemWidth, ClientSize.Height);
+            x += itemWidth;
+        }
         Put(_start, S(StartWidth));
         foreach (var (pin, item) in _pins)
         {
             item.Shown = free.Any(f => f.Pin == pin);
-            if (item.Shown) Put(item, S(IconWidth));
-            foreach (var w in _windows.Where(w => w.Pin == pin)) Put(w.Item, width);
+            if (item.Shown) continue;
+            _order.Remove(item);
+            _order.Insert(_order.FindIndex(i => _windows.Any(w => w.Item == i && w.Pin == pin)), item);
         }
-        foreach (var w in _windows.Where(w => w.Pin is null)) Put(w.Item, width);
+        _appsLeft = x;
+        foreach (var item in _order) if (item.Shown) Put(item, item.IsWindow ? width : S(IconWidth));
     }
 
     protected override void OnResize(EventArgs e) { base.OnResize(e); Arrange(); }
@@ -527,11 +573,14 @@ sealed class BarItem : Control
     static readonly Font Small = new("Segoe UI", 8f);
     string _text = "", _caption = "";
     readonly Fade _hover, _front;
-    bool _pressed, _inFront, _shown = true;
+    bool _pressed, _inFront, _dragging, _shown = true;
+    Point? _grabbed;
 
     public Image? Icon => _icon;
 
-    public event Action? Clicked, RightClicked, MiddleClicked;
+    public event Action? Clicked, RightClicked, MiddleClicked, Dropped;
+    /// <summary>Says where its left edge should go. Only buttons that listen can be dragged.</summary>
+    public event Action<int>? Dragged;
 
     /// <summary>A small label above the text.</summary>
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
@@ -576,12 +625,36 @@ sealed class BarItem : Control
 
     protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hover.To(true); }
     protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hover.To(false); }
-    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); _pressed = true; Invalidate(); }
+    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); _pressed = true; _grabbed = e.Button == MouseButtons.Left ? e.Location : null; Invalidate(); }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (_grabbed is not { } start || Dragged is null) return;
+        // A shaky click shouldn't move anything.
+        _dragging |= Math.Abs(e.X - start.X) > 8 * DeviceDpi / 96;
+        if (_dragging) Dragged(Left + e.X - start.X);
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        // Windows can end a drag by itself, for example when the screen locks.
+        if (!Capture) EndDrag();
+    }
+
+    bool EndDrag()
+    {
+        bool dragged = _dragging;
+        (_grabbed, _dragging, _pressed) = (null, false, false);
+        Invalidate();
+        if (dragged) Dropped?.Invoke();
+        return dragged;
+    }
 
     protected override void OnMouseUp(MouseEventArgs e)
     {
-        _pressed = false;
-        Invalidate();
+        if (EndDrag()) { base.OnMouseUp(e); return; }
         if (ClientRectangle.Contains(e.Location))
         {
             if (e.Button == MouseButtons.Left) Clicked?.Invoke();

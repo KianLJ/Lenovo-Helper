@@ -33,6 +33,9 @@ static class Tests
                 bar.ShowStatus(new(PowerMode.Balanced, false, true, 61, GpuState.Awake, 48, 80)); Pump(200); Say("status");
                 break;
             }
+            case "--drag":
+                Dragging();
+                break;
             case "--windows": RealWindows(args[1]); break;
             case "--measure": Measure(args[1]); break;
             default: Logic().GetAwaiter().GetResult(); break;
@@ -143,6 +146,9 @@ static class Tests
         var link = Path.Combine(Path.GetTempPath(), $"LenovoHelper.{Guid.NewGuid():N}.lnk");
         try
         {
+            Pin[] three = [new(@"C:\p\A.lnk"), new(@"C:\p\B.lnk"), new(@"C:\p\A.lnk", own: true)];
+            Check(Pin.Arrange([.. three], ["own/A.lnk", "B.lnk"], []).SequenceEqual([three[2], three[1], three[0]]), "pins follow the chosen order, and new ones go last");
+            Check(Pin.Arrange([.. three], [], ["A.lnk"]).SequenceEqual([three[1], three[2]]), "a pin from Windows can be hidden without its namesake");
             Check(Shell.WriteShortcut(link, charmap) && Shell.ReadShortcut(link).Target.Equals(charmap, StringComparison.OrdinalIgnoreCase) && new Pin(link).Owns(new(charmap, null)), "a new pin points to its app");
             using var icon = new Pin(link).Icon();
             Check(icon is not null, "a new pin has an icon");
@@ -259,6 +265,97 @@ static class Tests
     [System.Runtime.InteropServices.DllImport("user32")] static extern bool IsIconic(nint window);
     [System.Runtime.InteropServices.DllImport("user32")] static extern nint GetForegroundWindow();
 
+    static ContextMenuStrip? OpenMenu()
+    {
+        ContextMenuStrip? found = null;
+        foreach (ProcessThread t in Process.GetCurrentProcess().Threads)
+            EnumThreadWindows((uint)t.Id, (h, _) => { if (Control.FromHandle(h) is ContextMenuStrip { Visible: true } s) found = s; return true; }, 0);
+        return found;
+    }
+
+    static void DragTo(BarItem item, BarItem onto, bool before)
+    {
+        const uint down = 2, up = 4;
+        Point from = item.PointToScreen(new Point(item.Width / 2, item.Height / 2)), to = onto.PointToScreen(new Point(before ? 2 : onto.Width - 2, onto.Height / 2));
+        if (!IsOurs(from)) throw new InvalidOperationException($"Something else covers {from}, so the test stopped before dragging.");
+        var mouse = Cursor.Position;
+        MoveMouse(from);
+        mouse_event(down, 0, 0, 0, 0);
+        Pump(60);
+        const int steps = 12;
+        for (int i = 1; i <= steps; i++) { MoveMouse(new Point(from.X + (to.X - from.X) * i / steps, from.Y)); Pump(20); }
+        mouse_event(up, 0, 0, 0, 0);
+        Pump(100);
+        MoveMouse(mouse);
+        Pump(300);
+    }
+
+    // Every pin here opens Character Map, so a drag that goes wrong as a click does no harm.
+    static void Dragging()
+    {
+        if (!WaitUntilIdle()) { Check(false, "the mouse or keyboard was in use all the time, so nothing was tested"); return; }
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        var before = Process.GetProcessesByName("charmap").Select(p => p.Id).ToHashSet();
+        Process[] Opened() => [.. Process.GetProcessesByName("charmap").Where(p => !before.Contains(p.Id))];
+        string real = Pin.Folder;
+        Pin.Folder = Directory.CreateTempSubdirectory("lenovo-helper-pins").FullName;
+        try
+        {
+            var pins = Directory.CreateDirectory(Path.Combine(Pin.Folder, "Pins"));
+            var charmap = Path.Combine(Environment.SystemDirectory, "charmap.exe");
+            foreach (var name in new[] { "One", "Two", "Three" }) { Shell.WriteShortcut(Path.Combine(pins.FullName, name + ".lnk"), charmap); Thread.Sleep(20); }
+            List<Pin> Own() => [.. Pin.Read().Where(p => p.Own)];
+            using var bar = new BarForm(Theme.Of(Theme.DarkTaskbar()), Own());
+            bar.Show();
+            bar.Top -= 300;
+            Pump(200);
+            BarItem Named(string name) => bar.Controls.OfType<BarItem>().Single(i => i.AccessibleName == name);
+            string Shown() => string.Join(" ", bar.Controls.OfType<BarItem>().Where(i => i.Dock == DockStyle.None && i.Shown).OrderBy(i => i.Left).Select(i => i.AccessibleName));
+            Check(Shown() == "Start One Two Three", $"pins start in the order they were added ({Shown()})");
+            DragTo(Named("One"), Named("Three"), before: false);
+            Check(Shown() == "Start Two Three One", $"a pin can be dragged to the end ({Shown()})");
+            DragTo(Named("Three"), Named("Two"), before: true);
+            Check(Shown() == "Start Three Two One", $"and to the front ({Shown()})");
+            Check(Named("Three").Left == Named("Start").Right && Named("One").Left == Named("Two").Right, "a dropped button lines up again");
+            Check(Own().Select(p => p.Name).SequenceEqual(["Three", "Two", "One"]), "the order is still there after a restart");
+            Check(Opened().Length == 0, "dragging doesn't open the app");
+
+            Click(Named("Two"), 8);
+            Check(OpenMenu()?.Items[0].Text == "Unpin", "a right click on a pin offers to unpin it");
+            OpenMenu()?.Items[0].PerformClick();
+            Pump(300);
+            Check(Shown() == "Start Three One" && Own().Count == 2, $"unpinning removes it ({Shown()})");
+
+            if (Pin.Read().Find(p => !p.Own) is { } windowsPin)
+            {
+                int files = Directory.GetFiles(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"), "*.lnk").Length;
+                Check(windowsPin.Remove() && Pin.Read().All(p => p.Own || p.Name != windowsPin.Name), "a pin from Windows can be unpinned here");
+                Check(Directory.GetFiles(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"), "*.lnk").Length == files, "and stays pinned in Windows");
+            }
+
+            using Form a = new() { Text = "Drag test A", Size = new(300, 200) }, b = new() { Text = "Drag test B", Size = new(300, 200) };
+            bar.TrackWindows();
+            a.Show();
+            Pump(500);
+            b.Show();
+            Pump(500);
+            DragTo(Named(b.Text), Named("Three"), before: true);
+            Check(Shown().StartsWith("Start Drag test B Three One"), $"an open window can go in front of the pins ({Named(b.Text).Left})");
+            a.Close();
+            Pump(400);
+            Check(Shown().StartsWith("Start Drag test B Three One"), "and stays there when another closes");
+        }
+        catch (Exception e) when (e is InvalidOperationException or NullReferenceException) { Check(false, e.Message); }
+        finally
+        {
+            if (_put is { } put && Cursor.Position != put) _disturbed = true;
+            if (_disturbed) Console.WriteLine("MOVED the mouse was used during the test, so these results do not count");
+            foreach (var p in Opened()) { p.CloseMainWindow(); p.Dispose(); }
+            Directory.Delete(Pin.Folder, recursive: true);
+            Pin.Folder = real;
+        }
+    }
+
     // Uses Character Map, because it keeps nothing and asks nothing. Closes only the copies it opened.
     static void RealWindows(string picture)
     {
@@ -374,13 +471,6 @@ static class Tests
         }
 
         // The menu is a window of this program, found by its handle.
-        ContextMenuStrip? OpenMenu()
-        {
-            ContextMenuStrip? found = null;
-            foreach (ProcessThread t in Process.GetCurrentProcess().Threads)
-                EnumThreadWindows((uint)t.Id, (h, _) => { if (Control.FromHandle(h) is ContextMenuStrip { Visible: true } s) found = s; return true; }, 0);
-            return found;
-        }
     }
 
     delegate bool ThreadWindow(nint window, nint extra);
