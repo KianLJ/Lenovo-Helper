@@ -19,18 +19,25 @@ sealed class BarForm : Form
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out uint process);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessageW(string name);
     [DllImport("user32")] static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32")] static extern bool SetForegroundWindow(nint window);
+    [DllImport("user32")] static extern bool RegisterShellHookWindow(nint window);
+    [DllImport("user32")] static extern bool DeregisterShellHookWindow(nint window);
     [DllImport("user32")] static extern void keybd_event(byte key, byte scan, uint flags, nuint extra);
 
-    const int DefaultHeight = 48, PeekSeconds = 8;
-    static readonly uint ExplorerRestarted = RegisterWindowMessageW("TaskbarCreated");
+    const int DefaultHeight = 48, PeekSeconds = 8, StartWidth = 48, IconWidth = 44, WindowWidth = 170;
+    static readonly uint ExplorerRestarted = RegisterWindowMessageW("TaskbarCreated"), ShellHook = RegisterWindowMessageW("SHELLHOOK");
+
+    sealed record OpenWindow(nint Handle, App App, Pin? Pin, BarItem Item);
 
     readonly Theme _theme;
     readonly BarItem _clock;
     readonly ToolTip _tips = new();
-    readonly System.Windows.Forms.Timer _minute = new(), _peek = new() { Interval = 1000 };
-    readonly WinEvent _onForeground, _onShown;
-    nint _foregroundHook, _shownHook;
-    bool _replacing;
+    readonly System.Windows.Forms.Timer _minute = new(), _peek = new() { Interval = 1000 }, _refresh = new() { Interval = 100 };
+    readonly WinEvent _onForeground, _onShown, _onCloaked;
+    readonly List<(Pin Pin, BarItem Item)> _pins = [];
+    readonly List<OpenWindow> _windows = [];
+    nint _foregroundHook, _shownHook, _cloakedHook;
+    bool _replacing, _tracking;
     int _peekLeft;
 
     public event Action? TurnOffRequested;
@@ -47,7 +54,6 @@ sealed class BarForm : Form
         BackColor = theme.Back;
         ForeColor = theme.Text;
         Font = new Font("Segoe UI", 9f);
-        Padding = new Padding(0, S(2), 0, 0);
         Place();
 
         const string start = "\uECA5", quickSettings = "\uE9E9", up = "\uE70E";
@@ -62,10 +68,12 @@ sealed class BarForm : Form
         right.Add(_clock);
         foreach (var item in right) { item.Dock = DockStyle.Right; Controls.Add(item); }
 
-        var left = new List<BarItem> { Item("Start", start, null, 48, () => Press(windows)) };
-        left[0].RightClicked += () => Press(windows, Keys.X);
-        left.AddRange(pins.Select(p => Item(p.Name, null, p.Icon(), 44, p.Open)));
-        foreach (var item in Enumerable.Reverse(left)) { item.Dock = DockStyle.Left; Controls.Add(item); }
+        var startButton = Item("Start", start, null, StartWidth, () => Press(windows));
+        startButton.RightClicked += () => Press(windows, Keys.X);
+        startButton.Dock = DockStyle.Left;
+        Controls.Add(startButton);
+        foreach (var pin in pins) AddPin(pin);
+        Arrange();
 
         var menu = new ContextMenuStrip();
         menu.Items.Add("Task Manager", null, (_, _) => Press(Keys.ControlKey, Keys.ShiftKey, Keys.Escape));
@@ -78,7 +86,9 @@ sealed class BarForm : Form
         _minute.Tick += (_, _) => ShowTime();
         _peek.Tick += (_, _) => PeekTick();
         // Kept in fields, because Windows holds on to them for as long as the hooks live.
-        _onForeground = (_, _, _, _, _, _, _) => MakeWay();
+        _onForeground = (_, _, _, _, _, _, _) => { MakeWay(); MarkFront(); };
+        _onCloaked = (_, _, _, objectId, _, _, _) => { if (objectId == 0) RefreshSoon(); };
+        _refresh.Tick += (_, _) => { _refresh.Stop(); RefreshWindows(); };
         _onShown = (_, _, window, objectId, _, _, _) => { if (objectId == 0 && window == WindowsTaskbar.Window && Hiding) WindowsTaskbar.Hide(); };
     }
 
@@ -110,11 +120,160 @@ sealed class BarForm : Form
     /// <summary>Hides the Windows taskbar and starts listening for full-screen windows.</summary>
     public void Replace()
     {
-        const uint foreground = 3, outOfContext = 0;
         _replacing = true;
-        _foregroundHook = SetWinEventHook(foreground, foreground, 0, _onForeground, 0, 0, outOfContext);
+        TrackWindows();
         TakeOver();
     }
+
+    /// <summary>Starts showing open windows. Windows reports each change, so nothing here checks on a timer.</summary>
+    public void TrackWindows()
+    {
+        const uint foreground = 3, cloaked = 0x8017, uncloaked = 0x8018, outOfContext = 0;
+        _tracking = true;
+        _foregroundHook = SetWinEventHook(foreground, foreground, 0, _onForeground, 0, 0, outOfContext);
+        // Changing virtual desktop only cloaks windows.
+        _cloakedHook = SetWinEventHook(cloaked, uncloaked, 0, _onCloaked, 0, 0, outOfContext);
+        RegisterShellHookWindow(Handle);
+        RefreshWindows();
+    }
+
+    // One start opens several windows at once, and a new window often gets its title a moment later.
+    void RefreshSoon()
+    {
+        if (_tracking && Visible && !_refresh.Enabled) _refresh.Start();
+    }
+
+    void RefreshWindows()
+    {
+        if (!_tracking) return;
+        var open = OpenWindows.All();
+        foreach (var gone in _windows.Where(w => !open.Contains(w.Handle)).ToList())
+        {
+            _windows.Remove(gone);
+            Discard(gone.Item);
+        }
+        // Oldest first, so that a new window goes to the end.
+        foreach (nint window in Enumerable.Reverse(open).Where(h => _windows.All(w => w.Handle != h)).ToList())
+        {
+            var app = OpenWindows.AppOf(window);
+            var pin = _pins.Select(p => p.Pin).FirstOrDefault(p => p.Owns(app));
+            var icon = pin?.Icon() ?? (app.Launch is { } launch ? Shell.Icon(launch) : null);
+            var item = Item(OpenWindows.Title(window), null, icon, WindowWidth, () => OpenWindows.SwitchOrMinimise(window));
+            item.IsWindow = true;
+            item.MiddleClicked += () => OpenAnother(window);
+            item.RightClicked += () => ShowMenu(window);
+            Controls.Add(item);
+            _windows.Add(new(window, app, pin, item));
+        }
+        foreach (var w in _windows) ShowTitle(w);
+        MarkFront();
+        Arrange();
+    }
+
+    void ShowTitle(OpenWindow window)
+    {
+        var title = OpenWindows.Title(window.Handle);
+        if (title.Length == 0 || title == window.Item.AccessibleName) return;
+        window.Item.AccessibleName = title;
+        _tips.SetToolTip(window.Item, title);
+        window.Item.Invalidate();
+    }
+
+    void MarkFront()
+    {
+        foreach (var w in _windows) w.Item.InFront = OpenWindows.IsInFront(w.Handle);
+    }
+
+    void AddPin(Pin pin)
+    {
+        var item = Item(pin.Name, null, pin.Icon(), IconWidth, pin.Open);
+        item.MiddleClicked += pin.Open;
+        if (pin.Own) item.RightClicked += () => ShowMenu(item, ("Unpin", () => Unpin(pin)));
+        Controls.Add(item);
+        _pins.Add((pin, item));
+    }
+
+    void Unpin(Pin pin)
+    {
+        if (!pin.Remove()) return;
+        var entry = _pins.First(p => p.Pin == pin);
+        _pins.Remove(entry);
+        Discard(entry.Item);
+        MatchPins();
+    }
+
+    void PinApp(App app)
+    {
+        if (Pin.Add(app) is not { } pin) return;
+        AddPin(pin);
+        MatchPins();
+    }
+
+    void MatchPins()
+    {
+        for (int i = 0; i < _windows.Count; i++)
+        {
+            var app = _windows[i].App;
+            _windows[i] = _windows[i] with { Pin = _pins.Select(p => p.Pin).FirstOrDefault(p => p.Owns(app)) };
+        }
+        Arrange();
+    }
+
+    void Discard(BarItem item)
+    {
+        _tips.SetToolTip(item, null);
+        Controls.Remove(item);
+        item.Dispose();
+    }
+
+    void OpenAnother(nint window)
+    {
+        if (_windows.Find(w => w.Handle == window) is not { } w) return;
+        if (w.Pin is not null) w.Pin.Open();
+        else if (w.App.Launch is { } launch) Shell.Open(launch);
+    }
+
+    void ShowMenu(nint window)
+    {
+        if (_windows.Find(w => w.Handle == window) is not { } w) return;
+        List<(string, Action)> entries = [("Open another window", () => OpenAnother(window))];
+        if (w.Pin is null && w.App.Launch is not null) entries.Add(("Pin", () => PinApp(w.App)));
+        else if (w.Pin is { Own: true } pin) entries.Add(("Unpin", () => Unpin(pin)));
+        entries.Add(("Close window", () => OpenWindows.Close(window)));
+        ShowMenu(w.Item, [.. entries]);
+    }
+
+    void ShowMenu(BarItem item, params (string Text, Action Act)[] entries)
+    {
+        var menu = new ContextMenuStrip { ShowImageMargin = false };
+        foreach (var (text, act) in entries) menu.Items.Add(text, null, (_, _) => BeginInvoke(act));
+        menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
+        // A menu only closes on a click elsewhere if its program is in front.
+        SetForegroundWindow(Handle);
+        menu.Show(item, Point.Empty, ToolStripDropDownDirection.AboveRight);
+    }
+
+    /// <summary>An open window takes the place of its pin; the rest follow in the order they were opened.</summary>
+    void Arrange()
+    {
+        int x = S(StartWidth);
+        int room = ClientSize.Width - x - Controls.Cast<Control>().Where(c => c.Dock == DockStyle.Right).Sum(c => c.Width);
+        var free = _pins.Where(p => _windows.All(w => w.Pin != p.Pin)).ToList();
+        // shortcut: past about 35 windows the last ones are cut off, add a scroll or an overflow list if that ever happens
+        int width = _windows.Count == 0 ? 0 : Math.Clamp((room - free.Count * S(IconWidth)) / _windows.Count, S(IconWidth), S(WindowWidth));
+        void Put(BarItem item, int itemWidth) { item.Bounds = new Rectangle(x, 0, itemWidth, ClientSize.Height); x += itemWidth; }
+        foreach (var (pin, item) in _pins)
+        {
+            // Asking "Visible" back would say no while the bar itself is hidden.
+            bool show = free.Any(f => f.Pin == pin);
+            item.Visible = show;
+            if (show) Put(item, S(IconWidth));
+            foreach (var w in _windows.Where(w => w.Pin == pin)) Put(w.Item, width);
+        }
+        foreach (var w in _windows.Where(w => w.Pin is null)) Put(w.Item, width);
+    }
+
+    protected override void OnResize(EventArgs e) { base.OnResize(e); Arrange(); }
 
     // Also needed after Explorer restarts, since that makes a new taskbar in a new process.
     void TakeOver()
@@ -154,7 +313,12 @@ sealed class BarForm : Form
     {
         const uint keepPlace = 0x1 | 0x2 | 0x10;
         const nint topmost = -1;
-        if (Visible != visible) Visible = visible;
+        if (Visible != visible)
+        {
+            Visible = visible;
+            // Nothing is followed while a full-screen game hides the bar.
+            if (visible) RefreshWindows();
+        }
         if (visible) SetWindowPos(Handle, topmost, 0, 0, 0, 0, keepPlace);
     }
 
@@ -213,26 +377,37 @@ sealed class BarForm : Form
         foreach (var key in keys.Reverse()) keybd_event((byte)key, 0, up, 0);
     }
 
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        using var line = new SolidBrush(_theme.Bar(null));
-        e.Graphics.FillRectangle(line, 0, 0, Width, S(2));
-    }
-
     protected override void WndProc(ref Message m)
     {
         const int displayChange = 0x7E, settingChange = 0x1A, timeChange = 0x1E;
         base.WndProc(ref m);
+        if (_tracking && m.Msg == (int)ShellHook) OnShellHook((int)m.WParam, m.LParam);
         if (!_replacing) return;
         if (m.Msg == (int)ExplorerRestarted) TakeOver();
         else if (m.Msg is displayChange or settingChange) { Place(); MakeWay(); }
         else if (m.Msg == timeChange) ShowTime();
     }
 
+    void OnShellHook(int code, nint window)
+    {
+        const int created = 1, destroyed = 2, redraw = 6, replaced = 13;
+        if (code is created or destroyed or replaced) RefreshSoon();
+        else if (code == redraw && Visible)
+        {
+            // Some windows only get a title, and with it their place here, after they open.
+            if (_windows.Find(w => w.Handle == window) is { } known) ShowTitle(known);
+            else RefreshSoon();
+        }
+    }
+
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         if (_foregroundHook != 0) UnhookWinEvent(_foregroundHook);
         if (_shownHook != 0) UnhookWinEvent(_shownHook);
+        if (_cloakedHook != 0) UnhookWinEvent(_cloakedHook);
+        if (_tracking) DeregisterShellHookWindow(Handle);
+        _tracking = false;
+        _refresh.Dispose();
         if (_replacing) { _replacing = false; WindowsTaskbar.Show(); }
         _minute.Dispose();
         _peek.Dispose();
@@ -250,9 +425,20 @@ sealed class BarItem : Control
     readonly string? _glyph;
     readonly Image? _icon;
     string _text = "";
-    bool _hover;
+    bool _hover, _inFront;
 
-    public event Action? Clicked, RightClicked;
+    public event Action? Clicked, RightClicked, MiddleClicked;
+
+    /// <summary>Shows its name next to the icon, and a line below that says it is open.</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool IsWindow { get; set; }
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool InFront
+    {
+        get => _inFront;
+        set { if (_inFront == value) return; _inFront = value; AccessibleDescription = value ? "In front" : null; Invalidate(); }
+    }
 
     public BarItem(Theme theme, string name, string? glyph, Image? icon)
     {
@@ -279,6 +465,7 @@ sealed class BarItem : Control
         if (ClientRectangle.Contains(e.Location))
         {
             if (e.Button == MouseButtons.Left) Clicked?.Invoke();
+            else if (e.Button == MouseButtons.Middle) MiddleClicked?.Invoke();
             // Items without a right click of their own open the bar's menu.
             else if (e.Button == MouseButtons.Right && RightClicked is not null) { RightClicked(); return; }
         }
@@ -295,17 +482,24 @@ sealed class BarItem : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(_hover ? _theme.Raised : _theme.Back);
+        g.Clear(_hover || _inFront ? _theme.Raised : _theme.Back);
         const TextFormatFlags centre = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
         if (_icon is not null)
         {
             int size = 24 * DeviceDpi / 96;
             g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-            g.DrawImage(_icon, (Width - size) / 2, (Height - size) / 2, size, size);
+            int gap = 10 * DeviceDpi / 96;
+            bool named = IsWindow && Width >= size * 3;
+            g.DrawImage(_icon, named ? gap : (Width - size) / 2, (Height - size) / 2, size, size);
+            if (named) TextRenderer.DrawText(g, AccessibleName, Font, new Rectangle(size + gap + gap / 2, 0, Width - size - gap * 2, Height), _theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
         }
         else if (_glyph is not null) TextRenderer.DrawText(g, _glyph, Symbols, ClientRectangle, _theme.Text, centre);
         // An app without an icon still needs to be recognisable.
         else TextRenderer.DrawText(g, _text.Length > 0 ? _text : AccessibleName, Font, ClientRectangle, _theme.Text, _text.Length > 0 ? centre : centre | TextFormatFlags.EndEllipsis);
+        if (!IsWindow) return;
+        int line = 2 * DeviceDpi / 96;
+        using var brush = new SolidBrush(_inFront ? _theme.Text : _theme.Muted);
+        g.FillRectangle(brush, 1, Height - line, Width - 2, line);
     }
 
     protected override void Dispose(bool disposing)

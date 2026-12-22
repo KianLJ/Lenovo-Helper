@@ -5,7 +5,7 @@ using LenovoHelper.Hardware;
 using LenovoHelper.Taskbar;
 
 // No argument: logic tests. --shots <folder>: draw every window. --live: read this laptop. --measure closed|open|background|games: CPU use.
-// --taskbar: swap the real taskbar for a few seconds, then crash the bar on purpose. --tray: click the arrow for real. None of these changes a hardware setting.
+// --taskbar: swap the real taskbar for a few seconds, then crash the bar on purpose. --tray: click the arrow for real. --windows <picture>: open, switch and close real windows. --bar: CPU use. None of these changes a hardware setting.
 static class Tests
 {
     static int _failed;
@@ -23,6 +23,8 @@ static class Tests
             case "--live": Live(); break;
             case "--taskbar": RealTaskbar(); break;
             case "--tray": TrayIcons(); break;
+            case "--bar": MeasureBar(); break;
+            case "--windows": RealWindows(args[1]); break;
             case "--measure": Measure(args[1]); break;
             default: Logic().GetAwaiter().GetResult(); break;
         }
@@ -121,6 +123,21 @@ static class Tests
         var list = System.Text.Encoding.Unicode.GetBytes("xFirefox.lnk\0yyFile Explorer.lnk\0").Prepend((byte)1).ToArray();
         Check(Pin.Order([@"C:\p\Apple.lnk", @"C:\p\File Explorer.lnk", @"C:\p\Firefox.lnk"], list).Select(p => p.Name).SequenceEqual(["Firefox", "File Explorer", "Apple"]), "pinned apps keep their taskbar order");
 
+        Check(OpenWindows.HasButton(0, false) && !OpenWindows.HasButton(0, true) && !OpenWindows.HasButton(0x80, false) && OpenWindows.HasButton(0x40080, true), "tool windows and dialogs get no button unless they ask for one");
+        const string discord = @"C:\u\Discord\Discord.exe", browser = @"C:\b\browser.exe";
+        Check(Pin.Matches(browser, "", "B", new(browser, null)) && Pin.Matches(browser, "", "B", new(@"C:\x.exe", "b")) && !Pin.Matches(browser, "", "B", new(browser, "SomeWebsite")), "a window finds its pin by identity, then by program");
+        Check(Pin.Matches(discord, "--processStart Discord.exe", "D", new(@"C:\u\Discord\app-1.0\Discord.exe", null)) && !Pin.Matches(discord, "", null, new(@"C:\u\DiscordOther\Discord.exe", null)), "an app behind a starter finds its pin");
+        Check(Pin.Matches("", "", "Microsoft.Windows.Explorer", new(App.Explorer, null)) && !Pin.Matches("", "", null, new(null, null)), "Explorer windows find their pin, and unknown ones find none");
+        var charmap = Path.Combine(Environment.SystemDirectory, "charmap.exe");
+        var link = Path.Combine(Path.GetTempPath(), $"LenovoHelper.{Guid.NewGuid():N}.lnk");
+        try
+        {
+            Check(Shell.WriteShortcut(link, charmap) && Shell.ReadShortcut(link).Target.Equals(charmap, StringComparison.OrdinalIgnoreCase) && new Pin(link).Owns(new(charmap, null)), "a new pin points to its app");
+            using var icon = new Pin(link).Icon();
+            Check(icon is not null, "a new pin has an icon");
+        }
+        finally { File.Delete(link); }
+
         var name = $"LenovoHelper.Test.{Guid.NewGuid():N}";
         System.IO.Pipes.NamedPipeClientStream? bar = null;
         int off = 0;
@@ -151,6 +168,116 @@ static class Tests
     }
 
     [System.Runtime.InteropServices.DllImport("user32")] static extern void mouse_event(uint flags, int x, int y, int data, nuint extra);
+
+    [System.Runtime.InteropServices.DllImport("user32")] static extern bool GetWindowRect(nint window, out Rectangle edges);
+
+    // Windows fills in right and bottom where Rectangle has width and height.
+    static Point TitleBar(nint window) => GetWindowRect(window, out var r) ? new Point((r.Left + r.Width) / 2, r.Top + 15) : default;
+
+    static void Click(Control control, uint down = 2) => ClickAt(control.PointToScreen(new Point(control.Width / 2, control.Height / 2)), down);
+
+    static void MeasureBar()
+    {
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        using var bar = new BarForm(Theme.Of(Theme.DarkTaskbar()), Pin.Read());
+        bar.Show();
+        bar.Top -= 300;
+        bar.TrackWindows();
+        Pump(3000);
+        using var me = Process.GetCurrentProcess();
+        var start = me.TotalProcessorTime;
+        Pump(30_000);
+        me.Refresh();
+        double used = (me.TotalProcessorTime - start).TotalMilliseconds;
+        Console.WriteLine($"bar: {used:0} ms CPU in 30 s = {used / 300 / Environment.ProcessorCount:0.000}% of the whole CPU, test loop included; {me.PrivateMemorySize64 / 1048576} MB");
+        bar.Close();
+    }
+
+    static void ClickAt(Point at, uint down = 2)
+    {
+        var mouse = Cursor.Position;
+        Cursor.Position = at;
+        mouse_event(down, 0, 0, 0, 0);
+        Pump(60);
+        mouse_event(down * 2, 0, 0, 0, 0);
+        Pump(60);
+        Cursor.Position = mouse;
+        Pump(700);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32")] static extern bool IsIconic(nint window);
+    [System.Runtime.InteropServices.DllImport("user32")] static extern nint GetForegroundWindow();
+
+    // Uses Character Map, because it keeps nothing and asks nothing. Closes only the copies it opened.
+    static void RealWindows(string picture)
+    {
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        var before = Process.GetProcessesByName("charmap").Select(p => p.Id).ToHashSet();
+        Process[] Opened() => [.. Process.GetProcessesByName("charmap").Where(p => !before.Contains(p.Id))];
+        using var bar = new BarForm(Theme.Of(Theme.DarkTaskbar()), Pin.Read());
+        bar.Show();
+        bar.Top -= 300;
+        bar.TrackWindows();
+        BarItem[] Items() => [.. bar.Controls.OfType<BarItem>().Where(i => i.IsWindow)];
+        try
+        {
+            Pump(300);
+            var existing = Items();
+            using var own = new Form { Text = "Lenovo Helper test A", StartPosition = FormStartPosition.CenterScreen, Size = new(300, 200) };
+            own.Show();
+            Pump(500);
+            BarItem? Mine() => Items().Except(existing).SingleOrDefault(i => i.AccessibleName!.StartsWith("Lenovo Helper test"));
+            Check(Mine() is not null, "a new window gets a button");
+            own.Text = "Lenovo Helper test B";
+            Pump(300);
+            Check(Mine()?.AccessibleName == own.Text, "the button follows the title");
+            own.Close();
+            Pump(400);
+            Check(Mine() is null, "a closed window loses its button");
+
+            using (Process.Start("charmap.exe")) Pump(1500);
+            var item = Items().Except(existing).Single();
+            nint window = Opened().Single().MainWindowHandle;
+            if (GetForegroundWindow() != window) Click(item);
+            Check(GetForegroundWindow() == window && item.InFront, "the front window is marked");
+            Click(item);
+            Check(IsIconic(window) && !item.InFront, "a click on the front window minimises it");
+            Click(item);
+            Check(!IsIconic(window) && GetForegroundWindow() == window, "another click brings it back");
+            using (var image = new Bitmap(bar.Width, bar.Height)) { using var g = Graphics.FromImage(image); g.CopyFromScreen(bar.Location, Point.Empty, bar.Size); image.Save(picture); }
+            Click(item, 0x20);
+            Pump(800);
+            Check(Opened().Length == 2 && Items().Except(existing).Count() == 2, "a middle click opens another one");
+            Click(item, 8);
+            Check(OpenMenu() is not null, "the menu opens");
+            ClickAt(TitleBar(window));
+            Check(OpenMenu() is null, "a click elsewhere closes the menu");
+            Click(item, 8);
+            Check(OpenMenu() is { Visible: true } m && m.Items.Cast<ToolStripItem>().Select(i => i.Text).SequenceEqual(["Open another window", "Pin", "Close window"]), "a right click opens the menu");
+            var close = OpenMenu()!.Items[2];
+            close.PerformClick();
+            Pump(800);
+            Check(Opened().Length == 1 && Items().Except(existing).Count() == 1, "the menu closes the window");
+            Check(existing.All(i => Items().Contains(i)), "other windows keep their buttons");
+        }
+        finally
+        {
+            foreach (var p in Opened()) { p.CloseMainWindow(); p.Dispose(); }
+            bar.Close();
+        }
+
+        // The menu is a window of this program, found by its handle.
+        ContextMenuStrip? OpenMenu()
+        {
+            ContextMenuStrip? found = null;
+            foreach (ProcessThread t in Process.GetCurrentProcess().Threads)
+                EnumThreadWindows((uint)t.Id, (h, _) => { if (Control.FromHandle(h) is ContextMenuStrip { Visible: true } s) found = s; return true; }, 0);
+            return found;
+        }
+    }
+
+    delegate bool ThreadWindow(nint window, nint extra);
+    [System.Runtime.InteropServices.DllImport("user32")] static extern bool EnumThreadWindows(uint thread, ThreadWindow callback, nint extra);
 
     // Clicks with the real mouse, because Windows closes its popup by itself on some clicks.
     static void TrayIcons()

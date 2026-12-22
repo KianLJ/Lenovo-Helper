@@ -31,6 +31,7 @@ To publish an update, raise `Version` in `src/App/App.csproj` and push to `main`
 - `-- --live` prints real readings
 - `-- --shots <folder>` draws every window
 - `-- --taskbar` swaps the real taskbar for half a minute, and crashes the bar on purpose
+- `-- --windows <picture>` clicks through real test windows on the bar, and `-- --bar` measures its CPU use
 - `-- --measure closed` measures CPU use. Also takes `open`, `background` and `games`
 
 ## Layout
