@@ -41,7 +41,7 @@ sealed class LenovoFirmware : IDisposable
     public PowerMode? GetMode()
     {
         var value = Get(_gameZone, "GetSmartFanMode", "Data");
-        return value is >= 1 and <= 3 ? (PowerMode)value : null;
+        return value is { } v && Enum.IsDefined((PowerMode)v) ? (PowerMode)v : null;
     }
 
     public void SetMode(PowerMode mode)
@@ -50,15 +50,65 @@ sealed class LenovoFirmware : IDisposable
         Send("SetSmartFanMode", "Data", (uint)mode);
     }
 
-    void Send(string method, string parameter, uint value)
+    void Send(string method, string parameter, uint value) => Send(_gameZone, method, (parameter, value));
+
+    void Send(ManagementObject? target, string method, params (string Name, uint Value)[] parameters)
     {
-        if (_gameZone is null) throw new InvalidOperationException("Lenovo's controls aren't available.");
+        if (target is null) throw new InvalidOperationException("Lenovo's controls aren't available.");
         lock (_lock)
         {
-            using var input = _gameZone.GetMethodParameters(method);
-            input[parameter] = value;
-            using var _ = _gameZone.InvokeMethod(method, input, null);
+            using var input = target.GetMethodParameters(method);
+            foreach (var (name, value) in parameters) input[name] = value;
+            using var _ = target.InvokeMethod(method, input, null);
         }
+    }
+
+    IReadOnlyDictionary<PowerLimit, LimitRange>? _ranges;
+
+    public IReadOnlyDictionary<PowerLimit, LimitRange>? GetLimitRanges()
+    {
+        if (_ranges is not null) return _ranges;
+        try
+        {
+            var data = Rows("LENOVO_CAPABILITY_DATA_01", r => (Id: Convert.ToUInt32(r["IDs"]), Min: Convert.ToInt32(r["MinValue"]), Max: Convert.ToInt32(r["MaxValue"]), Default: Convert.ToInt32(r["DefaultValue"])));
+            var steps = Rows("LENOVO_DISCRETE_DATA", r => (Id: Convert.ToUInt32(r["IDs"]), Value: Convert.ToInt32(r["Value"])));
+            return _ranges = Ranges(data, steps);
+        }
+        catch (Exception e) when (e is ManagementException or UnauthorizedAccessException) { return null; }
+    }
+
+    static List<T> Rows<T>(string wmiClass, Func<ManagementBaseObject, T> read)
+    {
+        using var search = new ManagementObjectSearcher(@"root\WMI", $"SELECT * FROM {wmiClass}");
+        using var rows = search.Get();
+        return [.. rows.Cast<ManagementBaseObject>().Select(read)];
+    }
+
+    /// <summary>The top of each range is the highest value Lenovo uses in Quiet, Balanced or Performance, even where the firmware would take more.</summary>
+    public static IReadOnlyDictionary<PowerLimit, LimitRange>? Ranges(List<(uint Id, int Min, int Max, int Default)> data, List<(uint Id, int Value)> steps)
+    {
+        var ranges = new Dictionary<PowerLimit, LimitRange>();
+        foreach (var limit in new[] { PowerLimit.CpuSustained, PowerLimit.CpuBoost, PowerLimit.CpuCelsius, PowerLimit.GpuWatts, PowerLimit.GpuCelsius })
+        {
+            uint id = (uint)limit;
+            var own = data.FirstOrDefault(d => d.Id == id);
+            var lenovo = data.Where(d => (d.Id & 0xFFFF00FF) == (id & 0xFFFF00FF) && (d.Id >> 8 & 0xFF) is >= 1 and <= 3).ToList();
+            if (own.Id == 0 || lenovo.Count == 0) return null;
+            int max = Math.Min(own.Max, lenovo.Max(d => d.Default));
+            int[] allowed = [.. steps.Where(s => s.Id == id && s.Value >= own.Min && s.Value <= max).Select(s => s.Value).Distinct().Order()];
+            var range = new LimitRange(own.Min, max, own.Default, allowed.Length > 0 ? allowed : null);
+            if (own.Min <= 0 || own.Min >= max || !range.Allows(own.Default)) return null;
+            ranges[limit] = range;
+        }
+        return ranges;
+    }
+
+    public int? GetLimit(PowerLimit limit) => Feature((uint)limit);
+
+    public void SetLimit(PowerLimit limit, int value)
+    {
+        if (GetLimitRanges()?.TryGetValue(limit, out var range) != true || !range!.Allows(value)) throw new ArgumentOutOfRangeException(nameof(value));
+        Send(_other, "SetFeatureValue", ("IDs", (uint)limit), ("value", (uint)value));
     }
 
     uint? Zone(string method) => Get(_gameZone, method, "Data");

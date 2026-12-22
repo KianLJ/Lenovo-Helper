@@ -29,6 +29,11 @@ public sealed class LenovoLaptop : ILaptop
 
     public PowerMode? GetMode() => _firmware.GetMode();
     public void SetMode(PowerMode mode) => _firmware.SetMode(mode);
+    public IReadOnlyDictionary<PowerLimit, LimitRange>? GetLimitRanges() => _firmware.GetLimitRanges();
+    public int? GetLimit(PowerLimit limit) => _firmware.GetLimit(limit);
+    public void SetLimit(PowerLimit limit, int value) => _firmware.SetLimit(limit, value);
+    public int? ReadCpuFan() => _firmware.CpuFanRpm;
+    public static IReadOnlyDictionary<PowerLimit, LimitRange>? LimitRanges(List<(uint Id, int Min, int Max, int Default)> data, List<(uint Id, int Value)> steps) => LenovoFirmware.Ranges(data, steps);
     public bool? GetChargeLimit() => ChargeLimit.Get();
     public void SetChargeLimit(bool on) => ChargeLimit.Set(on);
     public int[] GetRefreshRates() => Display.Rates();

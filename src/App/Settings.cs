@@ -4,12 +4,12 @@ using LenovoHelper.Hardware;
 
 namespace LenovoHelper;
 
-enum HotAction { TogglePanel, Quiet, Balanced, Performance, ToggleRefreshRate, BatterySaver, ToggleChargeLimit }
+enum HotAction { TogglePanel, Quiet, Balanced, Performance, ToggleRefreshRate, BatterySaver, ToggleChargeLimit, Custom }
 
 /// <summary>What to switch to when the power source changes. Null and 0 mean leave it alone.</summary>
 sealed record Profile(PowerMode? Mode, int Rate)
 {
-    [JsonIgnore] public bool IsValid => (Mode is null || Enum.IsDefined(Mode.Value)) && Rate is >= 0 and <= 1000;
+    [JsonIgnore] public bool IsValid => (Mode is null || Mode != PowerMode.Custom && Enum.IsDefined(Mode.Value)) && Rate is >= 0 and <= 1000;
 }
 
 sealed class Settings
@@ -27,9 +27,10 @@ sealed class Settings
         [HotAction.ToggleRefreshRate] = CtrlAlt | Keys.R,
         [HotAction.BatterySaver] = CtrlAlt | Keys.B,
         [HotAction.ToggleChargeLimit] = CtrlAlt | Keys.C,
+        [HotAction.Custom] = CtrlAlt | Keys.D4,
     };
 
-    sealed record Stored(bool ChargeToFullOnce, Dictionary<string, int>? Hotkeys, bool AutoSwitch = false, Profile? OnMains = null, Profile? OnBattery = null, bool History = false, bool HeatAlerts = false, bool AutoUpdate = true, string? SkippedVersion = null, List<GameProfile>? Games = null, bool AllGames = false, Profile? AllGamesProfile = null);
+    sealed record Stored(bool ChargeToFullOnce, Dictionary<string, int>? Hotkeys, bool AutoSwitch = false, Profile? OnMains = null, Profile? OnBattery = null, bool History = false, bool HeatAlerts = false, bool AutoUpdate = true, string? SkippedVersion = null, List<GameProfile>? Games = null, bool AllGames = false, Profile? AllGamesProfile = null, Dictionary<string, int>? CustomLimits = null);
 
     readonly string _path;
 
@@ -51,6 +52,9 @@ sealed class Settings
     public bool AllGames { get; set; }
     public Profile AllGamesProfile { get; set; } = new(PowerMode.Performance, 0);
 
+    /// <summary>Limits that were tried and kept, or null if there are none. Checked against the laptop each time they are used.</summary>
+    public Dictionary<PowerLimit, int>? CustomLimits { get; set; }
+
     public Settings(string path)
     {
         _path = path;
@@ -64,6 +68,8 @@ sealed class Settings
         Games.AddRange((stored.Games ?? []).Where(g => g is { Exe: not null, Name.Length: > 0, Profile.IsValid: true }).DistinctBy(g => (g.Game, g.Exe.ToLowerInvariant())));
         AllGames = stored.AllGames;
         if (stored.AllGamesProfile is { IsValid: true } all) AllGamesProfile = all;
+        if (stored.CustomLimits is { } limits)
+            CustomLimits = Enum.GetValues<PowerLimit>().Where(l => limits.ContainsKey(l.ToString())).ToDictionary(l => l, l => limits[l.ToString()]);
         if (stored.OnBattery is { IsValid: true } battery) OnBattery = battery;
         foreach (var action in Enum.GetValues<HotAction>())
             if (stored.Hotkeys?.TryGetValue(action.ToString(), out int keys) == true && (keys == 0 || Hotkey.IsUsable((Keys)keys)))
@@ -73,7 +79,7 @@ sealed class Settings
     public void Save()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        var json = JsonSerializer.Serialize(new Stored(ChargeToFullOnce, Hotkeys.ToDictionary(h => h.Key.ToString(), h => (int)h.Value), AutoSwitch, OnMains, OnBattery, History, HeatAlerts, AutoUpdate, SkippedVersion, Games, AllGames, AllGamesProfile));
+        var json = JsonSerializer.Serialize(new Stored(ChargeToFullOnce, Hotkeys.ToDictionary(h => h.Key.ToString(), h => (int)h.Value), AutoSwitch, OnMains, OnBattery, History, HeatAlerts, AutoUpdate, SkippedVersion, Games, AllGames, AllGamesProfile, CustomLimits?.ToDictionary(l => l.Key.ToString(), l => l.Value)));
         File.WriteAllText(_path + ".tmp", json);
         File.Move(_path + ".tmp", _path, true);
     }
@@ -102,6 +108,7 @@ static class Hotkey
         HotAction.ToggleRefreshRate => "Switch refresh rate",
         HotAction.BatterySaver => "Battery saver",
         HotAction.ToggleChargeLimit => "Charge limit on or off",
+        HotAction.Custom => "Custom (set up in Advanced)",
         _ => action.ToString(),
     };
 }

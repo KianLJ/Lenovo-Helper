@@ -45,7 +45,7 @@ sealed class PanelForm : Form
 
         Add(new Label { Text = "Lenovo Helper", Font = Style.Title }, 30);
         _warning = Add(new Label { Text = "Lenovo Vantage is running and can override these settings.", Font = Style.Small, ForeColor = theme.Muted, Visible = false }, 20);
-        _mode = Add(new Choice<PowerMode>(theme, "Power mode", (PowerMode.Quiet, "Quiet"), (PowerMode.Balanced, "Balanced"), (PowerMode.Performance, "Performance")), 38, 4);
+        _mode = Add(new Choice<PowerMode>(theme, "Power mode", controller.Modes), 38, 4);
         _mode.Picked += mode => Do(controller.SetMode(mode));
         _cpu = AddFact("CPU", 10);
         _gpu = AddFact("GPU");

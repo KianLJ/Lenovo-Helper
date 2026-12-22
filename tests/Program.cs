@@ -94,18 +94,91 @@ static class Tests
             File.WriteAllText(path, """{"OnMains":{"Mode":9,"Rate":-5}}""");
             Check(new Settings(path).OnMains == new Profile(PowerMode.Balanced, 165), "an invalid profile falls back to the default");
             File.WriteAllText(path, "{broken");
-            Check(new Settings(path).Hotkeys.Count == 7, "a broken settings file gives defaults");
+            Check(new Settings(path).Hotkeys.Count == 8, "a broken settings file gives defaults");
         }
         finally { Directory.Delete(Path.GetDirectoryName(path)!, true); }
 
         var history = LaptopHistory("""<R xmlns="x"><HistoryEntry LocalStartDate="2025-10-20T01:38:00" FullChargeCapacity="58079"/><HistoryEntry LocalStartDate="2025-10-27T01:38:00" FullChargeCapacity="0"/></R>""");
         Check(history is [{ Date: "2025-10-20", Full: 58.079 }], "battery history skips empty entries");
         UpdateRules();
+        await CustomRules();
         await GameRules();
         InstalledGameRules();
         HeatRules();
         SamplerRules();
         WatcherRules();
+    }
+
+    static async Task CustomRules()
+    {
+        // The numbers this laptop reports, with a firmware maximum above what Lenovo itself uses.
+        static (uint, int, int, int) Row(uint id, uint mode, int min, int max, int normal) => (id | mode << 8, min, max, normal);
+        List<(uint, int, int, int)> data = [];
+        foreach (var (id, min, max, own, lenovo) in new[] { (0x01010000u, 60, 167, 125, 162), (0x01020000u, 50, 100, 70, 90), (0x01040000u, 85, 100, 97, 97), (0x02020000u, 35, 100, 65, 100), (0x02030000u, 75, 87, 87, 87) })
+            data.AddRange([Row(id, 0xFF, min, max, own), Row(id, 3, min, max, lenovo), Row(id, 0xE0, min, max, max)]);
+        List<(uint, int)> steps = [(0x0202FF00, 65), (0x0202FF00, 35), (0x0202FF00, 100), (0x0201FF00, 10)];
+        var ranges = LenovoLaptop.LimitRanges(data, steps)!;
+        Check(ranges[PowerLimit.CpuSustained] == new LimitRange(50, 90, 70) && ranges[PowerLimit.CpuBoost].Max == 162 && ranges[PowerLimit.CpuCelsius].Max == 97, "limits stop at what Lenovo's own modes use");
+        Check(ranges[PowerLimit.GpuWatts].Allows(65) && !ranges[PowerLimit.GpuWatts].Allows(70), "GPU power only takes the firmware's steps");
+        Check(LenovoLaptop.LimitRanges([.. data.Skip(1)], steps) is null, "a laptop that lacks a limit gets no Custom mode");
+
+        var laptop = new FakeLaptop();
+        var path = TempSettings();
+        var settings = new Settings(path);
+        var controller = new Controller(laptop, settings);
+        bool mains = true;
+        string? left = null;
+        using var custom = new CustomMode(laptop, controller, settings, () => mains);
+        custom.Left += reason => left = reason;
+        Dictionary<PowerLimit, int> Limits(int sustained = 60, int gpu = 85) => new() { [PowerLimit.CpuSustained] = sustained, [PowerLimit.CpuBoost] = 100, [PowerLimit.CpuCelsius] = 90, [PowerLimit.GpuWatts] = gpu, [PowerLimit.GpuCelsius] = 80 };
+
+        Check(!(await controller.SetMode(PowerMode.Custom)).Ok && laptop.Mode == PowerMode.Balanced, "Custom needs limits that were kept");
+        Check(!(await custom.Try(Limits(sustained: 95))).Ok && !(await custom.Try(Limits(gpu: 70))).Ok && laptop is { Mode: PowerMode.Balanced, Limits.Count: 0 }, "limits outside the range never reach the laptop");
+        laptop.Battery = laptop.Battery with { OnMains = false };
+        Check(!(await custom.Try(Limits())).Ok && laptop.Mode == PowerMode.Balanced, "Custom is refused on battery");
+        laptop.Battery = laptop.Battery with { OnMains = true };
+        laptop.Stuck = PowerLimit.GpuWatts;
+        var stuck = await custom.Try(Limits());
+        Check(!stuck.Ok && stuck.Text.StartsWith("GPU power stayed at 1 W") && laptop.Mode == PowerMode.Balanced && custom.SecondsLeft is null, "a limit that doesn't apply goes back to Balanced");
+        laptop.Stuck = null;
+
+        Check((await custom.Try(Limits())).Ok && laptop.Mode == PowerMode.Custom && laptop.Limits[PowerLimit.CpuSustained] == 60, "a trial applies the limits");
+        for (int i = 0; i < CustomMode.TrialSeconds; i++) await custom.Tick();
+        Check(laptop.Mode == PowerMode.Balanced && left is not null && settings.CustomLimits is null, "a trial nobody keeps ends in Balanced");
+        await custom.Try(Limits());
+        await custom.CancelTrial();
+        Check(laptop.Mode == PowerMode.Balanced && !custom.Keep().Ok, "a stopped trial can't be kept");
+        await custom.Try(Limits());
+        laptop.Mode = PowerMode.Quiet;
+        for (int i = 0; i < 5; i++) await custom.Tick();
+        Check(laptop.Mode == PowerMode.Quiet && custom.SecondsLeft is null, "choosing another mode ends the trial and stays");
+
+        await custom.Try(Limits());
+        Check(custom.Keep().Ok && new Settings(path).CustomLimits?[PowerLimit.GpuWatts] == 85, "kept limits are saved");
+        for (int i = 0; i < 5; i++) await custom.Tick();
+        Check(laptop.Mode == PowerMode.Custom, "kept limits stay on");
+        laptop.Heat = (92, 51);
+        await custom.Tick(); await custom.Tick();
+        laptop.Heat = (80, 51);
+        await custom.Tick();
+        laptop.Heat = (92, 51);
+        await custom.Tick(); await custom.Tick();
+        Check(laptop.Mode == PowerMode.Custom, "short heat spikes are fine");
+        await custom.Tick();
+        Check(laptop.Mode == PowerMode.Balanced, "staying past the temperature limit goes back to Balanced");
+        laptop.Heat = (68, 51);
+        await controller.SetMode(PowerMode.Custom);
+        mains = false;
+        await custom.Tick();
+        Check(laptop.Mode == PowerMode.Balanced, "unplugging leaves Custom");
+        Check(CustomMode.IsUnsafe(null, 50, 2000, null) && CustomMode.IsUnsafe(88, 50, 0, null) && CustomMode.IsUnsafe(60, 82, 2000, Limits()) && !CustomMode.IsUnsafe(60, null, 0, null) && !CustomMode.IsUnsafe(88, 50, 2000, null), "unreadable heat, a stopped fan and a hot GPU all count as unsafe");
+
+        laptop.Mode = PowerMode.Custom;
+        using (new TrayApp(laptop, settings)) Pump(500);
+        Check(laptop.Mode == PowerMode.Balanced, "Custom left on by a crash is switched off at start");
+        using (new TrayApp(laptop, settings)) { Pump(500); laptop.Mode = PowerMode.Custom; }
+        Check(laptop.Mode == PowerMode.Balanced, "quitting leaves Custom");
+        Directory.Delete(Path.GetDirectoryName(path)!, true);
     }
 
     static void InstalledGameRules()
@@ -317,6 +390,15 @@ static class Tests
             Shot(new DashboardForm(theme, controller, laptop, sampler, recorder), $"{folder}/dashboard-{name}.png");
             Shot(new KeybindsForm(theme, settings, new Hotkeys(settings, 0)), $"{folder}/keybinds-{name}.png");
             Shot(new AdvancedForm(theme, controller, settings, recorder, () => Task.FromResult("")), $"{folder}/advanced-{name}.png");
+            using var custom = new CustomMode(laptop, controller, settings, () => true);
+            Shot(new LimitsForm(theme, controller, settings, custom), $"{folder}/limits-{name}.png");
+            custom.Try(laptop.GetLimitRanges()!.ToDictionary(r => r.Key, r => r.Value.Default));
+            Pump(500);
+            Shot(new LimitsForm(theme, controller, settings, custom), $"{folder}/limits-trial-{name}.png");
+            custom.Try(laptop.GetLimitRanges()!.ToDictionary(r => r.Key, r => r.Value.Default));
+            Pump(500);
+            custom.Keep();
+            Shot(new PanelForm(theme, controller, laptop, sampler), $"{folder}/panel-custom-{name}.png");
             using var watcher = new GameWatcher(settings, SynchronizationContext.Current!);
             settings.AllGames = true;
             settings.Games.AddRange([new("", PowerMode.Performance, 165, "Example Game"), new("Second Example.exe", null, 60)]);
@@ -348,6 +430,7 @@ static class Tests
         Console.WriteLine($"{games.Count} installed games, found in {watch.ElapsedMilliseconds} ms");
         foreach (var g in games) Console.WriteLine($"  {g.Title}  |  {g.Folder}");
         using var laptop = new LenovoLaptop();
+        Console.WriteLine($"Limits: {(laptop.GetLimitRanges() is { } ranges ? string.Join(", ", ranges.Select(r => $"{r.Key} {r.Value.Min}-{r.Value.Max} (default {r.Value.Default}, now {laptop.GetLimit(r.Key)?.ToString() ?? "needs admin"}{(r.Value.Steps is { } s ? $", steps {string.Join("/", s)}" : "")})")) : "not offered")}");
         laptop.ReadCpu();
         Thread.Sleep(500);
         var cpu = laptop.ReadCpu();

@@ -4,7 +4,17 @@ namespace LenovoHelper.Hardware;
 public enum GpuMode { Hybrid, Integrated, Auto, Dedicated }
 public enum KeyboardLight { Off, Low, High }
 
-public enum PowerMode { Quiet = 1, Balanced = 2, Performance = 3 }
+/// <summary>Custom runs on the <see cref="PowerLimit"/> values instead of Lenovo's fixed ones.</summary>
+public enum PowerMode { Quiet = 1, Balanced = 2, Performance = 3, Custom = 255 }
+
+/// <summary>The values are the firmware's own numbers for each limit in Custom mode.</summary>
+public enum PowerLimit : uint { CpuSustained = 0x0102FF00, CpuBoost = 0x0101FF00, CpuCelsius = 0x0104FF00, GpuWatts = 0x0202FF00, GpuCelsius = 0x0203FF00 }
+
+/// <param name="Steps">The only allowed values, or null if everything from Min to Max works.</param>
+public sealed record LimitRange(int Min, int Max, int Default, int[]? Steps = null)
+{
+    public bool Allows(int value) => value >= Min && value <= Max && Steps?.Contains(value) != false;
+}
 
 /// <summary>Capacities in Wh, power in W (negative while draining). Null means the battery did not report it.</summary>
 public sealed record BatteryInfo(
@@ -34,6 +44,12 @@ public interface ILaptop : IDisposable
     PowerMode? GetMode();
     void SetMode(PowerMode mode);
 
+    /// <summary>Null unless the firmware offers every limit. Never goes past what Lenovo uses in its own three modes.</summary>
+    IReadOnlyDictionary<PowerLimit, LimitRange>? GetLimitRanges();
+    int? GetLimit(PowerLimit limit);
+    /// <summary>Only has an effect in Custom mode. Refuses values outside the range.</summary>
+    void SetLimit(PowerLimit limit, int value);
+
     bool? GetChargeLimit();
     void SetChargeLimit(bool on);
 
@@ -47,6 +63,8 @@ public interface ILaptop : IDisposable
 
     /// <summary>A cheap reading for the background history. The GPU is null unless it is already awake.</summary>
     (int? Cpu, int? Gpu) ReadTemperatures();
+
+    int? ReadCpuFan();
 
     /// <summary>The slowest (60 Hz or above) and fastest rates of the built-in screen. Empty if it is off.</summary>
     int[] GetRefreshRates();

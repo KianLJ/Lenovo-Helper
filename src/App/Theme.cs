@@ -3,7 +3,7 @@ using Microsoft.Win32;
 
 namespace LenovoHelper;
 
-/// <summary>Blue is quiet, neutral is balanced, red is performance, matching the laptop's own power light.</summary>
+/// <summary>Blue is quiet, neutral is balanced, red is performance, matching the laptop's own power light. Purple is custom.</summary>
 sealed record Theme(Color Back, Color Raised, Color Text, Color Muted, Color Line, bool Dark)
 {
     static readonly Theme DarkTheme = new(Color.FromArgb(28, 28, 28), Color.FromArgb(45, 45, 45), Color.FromArgb(240, 240, 240), Color.FromArgb(170, 170, 170), Color.FromArgb(70, 70, 70), true);
@@ -21,6 +21,7 @@ sealed record Theme(Color Back, Color Raised, Color Text, Color Muted, Color Lin
     {
         PowerMode.Quiet => Color.FromArgb(55, 138, 221),
         PowerMode.Performance => Color.FromArgb(226, 75, 74),
+        PowerMode.Custom => Color.FromArgb(150, 110, 220),
         _ => Text,
     };
 
@@ -28,6 +29,7 @@ sealed record Theme(Color Back, Color Raised, Color Text, Color Muted, Color Lin
     {
         PowerMode.Quiet => (Color.FromArgb(24, 95, 165), Color.White),
         PowerMode.Performance => (Color.FromArgb(163, 45, 45), Color.White),
+        PowerMode.Custom => (Color.FromArgb(102, 66, 166), Color.White),
         _ => (Text, Back),
     };
 }

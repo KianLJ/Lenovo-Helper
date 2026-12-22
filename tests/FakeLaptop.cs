@@ -12,6 +12,18 @@ sealed class FakeLaptop : ILaptop
     public event Action? ModeChanged { add { } remove { } }
     public PowerMode? GetMode() => Mode;
     public void SetMode(PowerMode mode) { if (!IgnoreChanges) Mode = mode; }
+    public Dictionary<PowerLimit, int> Limits = [];
+    public PowerLimit? Stuck;
+    public (int? Cpu, int? Gpu) Heat = (68, 51);
+    public int? Fan = 1800;
+    public IReadOnlyDictionary<PowerLimit, LimitRange>? GetLimitRanges() => new Dictionary<PowerLimit, LimitRange>
+    {
+        [PowerLimit.CpuSustained] = new(50, 90, 70), [PowerLimit.CpuBoost] = new(60, 162, 125), [PowerLimit.CpuCelsius] = new(85, 97, 97),
+        [PowerLimit.GpuWatts] = new(35, 100, 65, [35, 40, 65, 85, 100]), [PowerLimit.GpuCelsius] = new(75, 87, 87),
+    };
+    public int? GetLimit(PowerLimit limit) => Limits.TryGetValue(limit, out int value) ? value : 1;
+    public void SetLimit(PowerLimit limit, int value) { if (limit != Stuck) Limits[limit] = value; }
+    public int? ReadCpuFan() => Fan;
     public bool? GetChargeLimit() => Limit;
     public void SetChargeLimit(bool on) { if (!IgnoreChanges) Limit = on; }
     public GpuMode GpuMode = GpuMode.Auto;
@@ -23,7 +35,7 @@ sealed class FakeLaptop : ILaptop
     public void SetKeyboardLight(KeyboardLight light) { if (!IgnoreChanges) Light = light; }
     public bool? GetWindowsKeyLock() => KeyLock;
     public void SetWindowsKeyLock(bool locked) { if (!IgnoreChanges) KeyLock = locked; }
-    public (int? Cpu, int? Gpu) ReadTemperatures() => (68, 51);
+    public (int? Cpu, int? Gpu) ReadTemperatures() => Heat;
     public int[] GetRefreshRates() => [60, 165];
     public int? GetRefreshRate() => Rate;
     public void SetRefreshRate(int hz) { if (!IgnoreChanges) Rate = hz; }

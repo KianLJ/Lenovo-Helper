@@ -4,7 +4,9 @@ A small Windows tray app for controlling a Lenovo LOQ laptop. Built for the LOQ 
 
 It switches power modes, refresh rate, GPU mode, keyboard light, the Windows key lock and the battery charge limit, and shows battery, CPU, GPU and memory details. It can also switch settings when you plug in or unplug, and while a game runs. It finds games installed with Steam, Epic, Xbox, GOG, Ubisoft, EA, Riot, Rockstar and Battle.net.
 
-While its windows are closed it reads nothing and waits for Windows to wake it. History graphs and heat alerts are the exception: they are off by default and take one reading a minute.
+Custom mode runs on your own CPU and GPU power and temperature limits. They never go past what Lenovo uses in its own modes, new ones get a 60-second trial, and the app returns to Balanced when you unplug, quit or run too hot. It takes one reading a minute while Custom mode is on.
+
+While its windows are closed it reads nothing and waits for Windows to wake it. History graphs and heat alerts are also exceptions: they are off by default and take one reading a minute.
 
 ## Run
 

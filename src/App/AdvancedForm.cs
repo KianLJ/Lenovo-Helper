@@ -7,7 +7,7 @@ sealed class AdvancedForm : Form
 {
     const int ContentWidth = 520, LabelWidth = 170;
 
-    public event Action? GamesRequested;
+    public event Action? GamesRequested, LimitsRequested;
 
     readonly Theme _theme;
     readonly Controller _controller;
@@ -52,9 +52,16 @@ sealed class AdvancedForm : Form
         ProfileRows("Plugged in", () => settings.OnMains, p => settings.OnMains = p);
         ProfileRows("On battery", () => settings.OnBattery, p => settings.OnBattery = p);
 
-        var games = Style.Button(theme, "Edit game profiles");
+        var more = new Panel();
+        var games = Style.Button(theme, "Game profiles");
         games.Click += (_, _) => GamesRequested?.Invoke();
-        Row("While a game runs", games);
+        var limits = Style.Button(theme, "Custom power limits");
+        limits.Click += (_, _) => LimitsRequested?.Invoke();
+        more.Controls.AddRange([games, limits]);
+        Row("More settings", more);
+        int half = (more.Width - S(6)) / 2;
+        games.Bounds = new Rectangle(0, 0, half, more.Height);
+        limits.Bounds = new Rectangle(more.Width - half, 0, half, more.Height);
 
         Heading("Background readings");
         Toggle("Keep one hour of history", settings.History, on => { settings.History = on; recorder.Update(); Saved(); }, instant: true);

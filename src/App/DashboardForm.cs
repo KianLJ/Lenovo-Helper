@@ -30,7 +30,7 @@ sealed class DashboardForm : Form
         Icon = TrayIcon.Draw(PowerMode.Balanced, theme.Dark);
 
         const int left = 24, width = 760, half = 364;
-        _mode = new Choice<PowerMode>(theme, "Power mode", (PowerMode.Quiet, "Quiet"), (PowerMode.Balanced, "Balanced"), (PowerMode.Performance, "Performance"));
+        _mode = new Choice<PowerMode>(theme, "Power mode", controller.Modes);
         _mode.Picked += mode => _ = controller.SetMode(mode);
         Place(_mode, left + width - 340, 16, 340, 38);
         Place(new Label { Text = "Lenovo Helper", Font = Style.Title, TextAlign = ContentAlignment.MiddleLeft }, left, 16, 300, 38);

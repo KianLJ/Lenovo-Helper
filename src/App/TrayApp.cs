@@ -65,6 +65,8 @@ sealed class TrayApp : ApplicationContext
     KeybindsForm? _keybinds;
     AdvancedForm? _advanced;
     GamesForm? _gamesForm;
+    LimitsForm? _limitsForm;
+    readonly CustomMode _custom;
     readonly GameWatcher _games;
     readonly GameSession _session;
     readonly Recorder _recorder;
@@ -95,7 +97,7 @@ sealed class TrayApp : ApplicationContext
         menu.Items.Add("Keybinds", null, (_, _) => OpenKeybinds());
         menu.Items.Add("Advanced", null, (_, _) => OpenAdvanced());
         menu.Items.Add("Quit", null, (_, _) => ExitThread());
-        menu.Opening += (_, _) => { foreach (var item in menu.Items.OfType<ToolStripMenuItem>()) item.Checked = item.Tag is PowerMode m && m == _mode; };
+        menu.Opening += (_, _) => { foreach (var item in menu.Items.OfType<ToolStripMenuItem>()) { item.Checked = item.Tag is PowerMode m && m == _mode; if (item.Tag is PowerMode.Custom) item.Visible = _controller.HasCustom; } };
 
         _icon = new NotifyIcon { Text = "Lenovo Helper", ContextMenuStrip = menu, Icon = TrayIcon.Draw(null, TrayIcon.DarkTaskbar()), Visible = true };
         _icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) TogglePanel(fromIcon: true); };
@@ -105,6 +107,10 @@ sealed class TrayApp : ApplicationContext
         if (_hotkeys.Failed.Count > 0)
             _icon.ShowBalloonTip(5000, "Some keybinds are in use", $"Another app already uses the keys for: {string.Join(", ", _hotkeys.Failed.Select(Hotkey.Name))}.", ToolTipIcon.None);
 
+        _custom = new CustomMode(laptop, _controller, settings, () => _onMains);
+        _custom.Left += reason => { if (_icon.Visible && _limitsForm is null) _icon.ShowBalloonTip(8000, "Custom mode is off", reason, ToolTipIcon.None); };
+        // Left on by a crash, so nobody has been watching it.
+        _ = _custom.Leave("Custom mode was still on from before.");
         _controller.Changed += UpdateIcon;
         laptop.ModeChanged += OnFirmwareMode;
         _gpuCheck.Tick += (_, _) => { _gpuCheck.Stop(); WarnIfGpuAwake(); };
@@ -132,7 +138,9 @@ sealed class TrayApp : ApplicationContext
         var mode = await Task.Run(_laptop.GetMode);
         _ui.Post(_ =>
         {
-            if (mode == _mode || !_icon.Visible) return;
+            if (!_icon.Visible) return;
+            _custom.OnMode(mode);
+            if (mode == _mode) return;
             _mode = mode;
             var old = _icon.Icon;
             _icon.Icon = TrayIcon.Draw(mode, TrayIcon.DarkTaskbar());
@@ -163,6 +171,7 @@ sealed class TrayApp : ApplicationContext
             case HotAction.Quiet: Do(_controller.SetMode(PowerMode.Quiet)); break;
             case HotAction.Balanced: Do(_controller.SetMode(PowerMode.Balanced)); break;
             case HotAction.Performance: Do(_controller.SetMode(PowerMode.Performance)); break;
+            case HotAction.Custom: Do(_controller.SetMode(PowerMode.Custom)); break;
             case HotAction.ToggleRefreshRate: Do(_controller.ToggleRefreshRate()); break;
             case HotAction.BatterySaver: Do(_controller.BatterySaver()); break;
             case HotAction.ToggleChargeLimit: Do(_controller.ToggleChargeLimit()); break;
@@ -218,6 +227,7 @@ sealed class TrayApp : ApplicationContext
         {
             _advanced = new AdvancedForm(Theme.Current(), _controller, _settings, _recorder, () => CheckForUpdate(asked: true));
             _advanced.GamesRequested += OpenGames;
+            _advanced.LimitsRequested += OpenLimits;
             _advanced.FormClosed += (_, _) => _advanced = null;
             _advanced.Show();
         }
@@ -233,6 +243,17 @@ sealed class TrayApp : ApplicationContext
             _gamesForm.Show();
         }
         _gamesForm.Activate();
+    }
+
+    void OpenLimits()
+    {
+        if (_limitsForm is null)
+        {
+            _limitsForm = new LimitsForm(Theme.Current(), _controller, _settings, _custom);
+            _limitsForm.FormClosed += (_, _) => _limitsForm = null;
+            _limitsForm.Show();
+        }
+        _limitsForm.Activate();
     }
 
     public void ReportUpdate(string[] args)
@@ -288,7 +309,7 @@ sealed class TrayApp : ApplicationContext
 
     void InstallWhenClosed()
     {
-        if (_panel is not null || _dashboard is not null || _keybinds is not null || _advanced is not null || _gamesForm is not null || _session.Active)
+        if (_panel is not null || _dashboard is not null || _keybinds is not null || _advanced is not null || _gamesForm is not null || _limitsForm is not null || _session.Active || _mode == PowerMode.Custom)
         {
             _update.Interval = InstallRetryMs;
             _update.Start();
@@ -323,6 +344,7 @@ sealed class TrayApp : ApplicationContext
         _gpuCheck.Stop();
         // Checked once, a minute after unplugging, so the GPU gets time to fall asleep by itself.
         if (!mains) _gpuCheck.Start();
+        if (!mains) _ = _custom.Leave("Custom mode only runs while plugged in.");
         if (_settings.AutoSwitch) SwitchProfile(mains);
     }
 
@@ -363,6 +385,10 @@ sealed class TrayApp : ApplicationContext
         {
             _laptop.ModeChanged -= OnFirmwareMode;
             _controller.Changed -= UpdateIcon;
+            _custom.Dispose();
+            // Nothing watches Custom mode after this.
+            try { if (_laptop.GetMode() == PowerMode.Custom) _laptop.SetMode(PowerMode.Balanced); }
+            catch (Exception e) when (e is System.Management.ManagementException or InvalidOperationException) { }
             _controller.Changed -= WatchFullCharge;
             _gpuCheck.Dispose();
             _chargeCheck.Dispose();
