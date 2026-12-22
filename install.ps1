@@ -1,0 +1,36 @@
+# Builds Lenovo Helper, installs it to Program Files and starts it at sign-in.
+# Program Files matters: the app runs as admin, so ordinary programs must not be able to replace it.
+# Remove it again with: .\install.ps1 -Uninstall
+param([switch]$Uninstall, [string]$User = "$env:USERDOMAIN\$env:USERNAME")
+$ErrorActionPreference = 'Stop'
+$name = 'LenovoHelper'
+$target = Join-Path $env:ProgramFiles 'Lenovo Helper'
+$build = Join-Path $PSScriptRoot 'out'
+
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
+if (-not $admin) {
+    if (-not $Uninstall) {
+        dotnet publish (Join-Path $PSScriptRoot 'src\App') -c Release -o $build
+        if ($LASTEXITCODE -ne 0) { throw 'The build failed, so nothing was installed.' }
+    }
+    $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -User `"$User`""
+    if ($Uninstall) { $arguments += ' -Uninstall' }
+    $run = Start-Process powershell -Verb RunAs -Wait -PassThru -ArgumentList $arguments
+    if ($run.ExitCode -ne 0) { throw 'The admin step failed.' }
+    if ($Uninstall) { 'Lenovo Helper was removed.' } else { 'Lenovo Helper is installed and running in the tray.' }
+    return
+}
+
+Get-Process $name -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process $name -ErrorAction SilentlyContinue | Wait-Process -Timeout 10
+if (Get-ScheduledTask $name -ErrorAction SilentlyContinue) { Unregister-ScheduledTask $name -Confirm:$false }
+if (Test-Path $target) { Remove-Item $target -Recurse -Force }
+if ($Uninstall) { return }
+
+if (-not (Test-Path "$build\$name.exe")) { throw 'Run this without admin rights first, so it can build the app.' }
+Copy-Item $build $target -Recurse
+Register-ScheduledTask $name -RunLevel Highest -User $User `
+    -Action (New-ScheduledTaskAction -Execute "$target\$name.exe") `
+    -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $User) `
+    -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0) | Out-Null
+Start-ScheduledTask $name

@@ -1,0 +1,117 @@
+using System.ComponentModel;
+using System.Management;
+
+namespace LenovoHelper.Hardware;
+
+/// <summary>Power mode, temperatures and fans, through Lenovo's WMI interface. Needs admin rights.</summary>
+sealed class LenovoFirmware : IDisposable
+{
+    const uint CpuFan = 0x04030001, GpuFan = 0x04030002, CpuTemp = 0x05040000;
+
+    readonly Lock _lock = new();
+    readonly ManagementObject? _gameZone, _other;
+    readonly ManagementEventWatcher? _watcher;
+
+    public event Action? ModeChanged;
+
+    public LenovoFirmware()
+    {
+        _gameZone = First("LENOVO_GAMEZONE_DATA");
+        _other = First("LENOVO_OTHER_METHOD");
+        if (_gameZone is null) return;
+        try
+        {
+            _watcher = new ManagementEventWatcher(@"root\WMI", "SELECT * FROM LENOVO_GAMEZONE_SMART_FAN_MODE_EVENT");
+            _watcher.EventArrived += (_, _) => ModeChanged?.Invoke();
+            _watcher.Start();
+        }
+        catch (ManagementException) { _watcher = null; }
+    }
+
+    static ManagementObject? First(string wmiClass)
+    {
+        try
+        {
+            using var search = new ManagementObjectSearcher(@"root\WMI", $"SELECT * FROM {wmiClass}");
+            return search.Get().Cast<ManagementObject>().FirstOrDefault();
+        }
+        catch (Exception e) when (e is ManagementException or UnauthorizedAccessException) { return null; }
+    }
+
+    public PowerMode? GetMode()
+    {
+        var value = Get(_gameZone, "GetSmartFanMode", "Data");
+        return value is >= 1 and <= 3 ? (PowerMode)value : null;
+    }
+
+    public void SetMode(PowerMode mode)
+    {
+        if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
+        if (_gameZone is null) throw new InvalidOperationException("Lenovo's power mode control isn't available.");
+        lock (_lock)
+        {
+            using var input = _gameZone.GetMethodParameters("SetSmartFanMode");
+            input["Data"] = (uint)mode;
+            using var _ = _gameZone.InvokeMethod("SetSmartFanMode", input, null);
+        }
+    }
+
+    public int? CpuCelsius => Feature(CpuTemp);
+    public int? CpuFanRpm => Feature(CpuFan);
+    public int? GpuFanRpm => Feature(GpuFan);
+
+    int? Feature(uint id) => (int?)Get(_other, "GetFeatureValue", "value", id);
+
+    uint? Get(ManagementObject? target, string method, string result, uint? id = null)
+    {
+        if (target is null) return null;
+        try
+        {
+            lock (_lock)
+            {
+                using var input = id is null ? null : target.GetMethodParameters(method);
+                if (input is not null) input["IDs"] = id;
+                using var output = target.InvokeMethod(method, input, null);
+                return Convert.ToUInt32(output[result]);
+            }
+        }
+        catch (ManagementException) { return null; }
+    }
+
+    public void Dispose()
+    {
+        _watcher?.Stop();
+        _watcher?.Dispose();
+        _gameZone?.Dispose();
+        _other?.Dispose();
+    }
+}
+
+/// <summary>Lenovo's fixed battery charge limit ("conservation mode"), through the ACPI power driver.</summary>
+public static class ChargeLimit
+{
+    const uint ChargeModeCode = 0x831020F8;
+    const uint Query = 0xFF, LimitOn = 3, LimitOff = 5, RapidOff = 8;
+
+    public static bool IsOn(uint state) => (state & 1 << 5) != 0;
+    public static bool IsRapid(uint state) => (state & 1 << 2) != 0;
+
+    public static bool? Get()
+    {
+        try { return IsOn(Send(Query)); }
+        catch (Win32Exception) { return null; }
+    }
+
+    public static void Set(bool on)
+    {
+        // Rapid charge and the limit exclude each other, so rapid charge goes off first.
+        if (on && IsRapid(Send(Query))) Send(RapidOff);
+        Send(on ? LimitOn : LimitOff);
+    }
+
+    static uint Send(uint command)
+    {
+        using var device = Native.OpenDevice(@"\\.\EnergyDrv");
+        return Native.TryIo(device, ChargeModeCode, command, out uint state) ? state : throw new Win32Exception();
+    }
+}

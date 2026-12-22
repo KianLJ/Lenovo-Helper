@@ -1,0 +1,182 @@
+using System.Diagnostics;
+using System.Xml.Linq;
+using LenovoHelper;
+using LenovoHelper.Hardware;
+
+// No argument: logic tests. --shots <folder>: draw every window. --live: read this laptop. --measure closed|open: CPU use.
+// None of these changes a hardware setting.
+static class Tests
+{
+    static int _failed;
+
+    [STAThread]
+    static int Main(string[] args)
+    {
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        Application.SetHighDpiMode(HighDpiMode.SystemAware);
+        Console.OutputEncoding = System.Text.Encoding.UTF8;
+        switch (args.FirstOrDefault())
+        {
+            case "--shots": Shots(args[1]); break;
+            case "--live": Live(); break;
+            case "--measure": Measure(args[1] == "open"); break;
+            default: Logic().GetAwaiter().GetResult(); break;
+        }
+        return _failed;
+    }
+
+    static void Check(bool ok, string name)
+    {
+        Console.WriteLine($"{(ok ? "pass" : "FAIL")}  {name}");
+        if (!ok) _failed++;
+    }
+
+    static string TempSettings() => Path.Combine(Path.GetTempPath(), $"lenovo-helper-test-{Guid.NewGuid():N}", "settings.json");
+
+    static async Task Logic()
+    {
+        SynchronizationContext.SetSynchronizationContext(null);
+        var path = TempSettings();
+        try
+        {
+            var laptop = new FakeLaptop();
+            var controller = new Controller(laptop, new Settings(path));
+            Check((await controller.SetMode(PowerMode.Performance)).Ok && laptop.Mode == PowerMode.Performance, "mode is set and read back");
+            Check((await controller.ToggleRefreshRate()).Text == "60 Hz" && laptop.Rate == 60, "refresh rate toggles");
+            Check((await controller.BatterySaver()).Ok && laptop is { Mode: PowerMode.Quiet, Rate: 60 }, "battery saver sets quiet and 60 Hz");
+
+            Check(!(await new Controller(new FakeLaptop { Battery = laptop.Battery with { Percent = 100 } }, new Settings(path)).ChargeToFullOnce()).Ok, "charge once is refused when already full");
+            laptop.Battery = laptop.Battery with { Percent = 90, Charging = true };
+            Check((await controller.ChargeToFullOnce()).Ok && !laptop.Limit, "charge once turns the limit off");
+            Check(new Settings(path).ChargeToFullOnce, "charge once survives a restart");
+            var restarted = new Controller(laptop, new Settings(path));
+            laptop.Battery = laptop.Battery with { Percent = 90, Charging = true };
+            Check(await restarted.FinishFullCharge() is null && !laptop.Limit, "limit stays off until full");
+            laptop.Battery = laptop.Battery with { Percent = 96.8, Charging = false };
+            Check(await restarted.FinishFullCharge() is null && !laptop.Limit, "96.8% right after plugging in isn't full yet");
+            Check(Controller.IsFull(laptop.Battery, settled: true) && !Controller.IsFull(laptop.Battery with { Percent = 80 }, settled: true) && !Controller.IsFull(laptop.Battery with { Charging = true }, settled: true), "stopped at 95% or above counts as full once settled");
+            laptop.Battery = laptop.Battery with { Percent = 100, Charging = false };
+            Check(await restarted.FinishFullCharge() is { Ok: true } && laptop.Limit, "limit returns when full");
+            Check(!new Settings(path).ChargeToFullOnce, "charge once is cleared afterwards");
+            Check(!(Controller.IsFull(laptop.Battery with { OnMains = false })), "unplugged never counts as full");
+
+            laptop.Battery = laptop.Battery with { Percent = 90 };
+            Check((await restarted.ChargeToFullOnce()).Ok, "charge once can be used again");
+            await restarted.SetChargeLimit(true);
+            Check(!new Settings(path).ChargeToFullOnce, "changing the limit by hand cancels charge once");
+
+            Check((await controller.RestoreDefaults()).Ok && laptop is { Mode: PowerMode.Balanced, Rate: 165, Limit: false }, "defaults restored");
+            laptop.IgnoreChanges = true;
+            Check(!(await controller.SetMode(PowerMode.Quiet)).Ok, "a change the laptop ignores is reported as failed");
+
+            Check(ChargeLimit.IsOn(0b100000) && !ChargeLimit.IsOn(0b100) && ChargeLimit.IsRapid(0b100), "charge state bits");
+            Check(!Hotkey.IsUsable(Keys.A) && !Hotkey.IsUsable(Keys.Shift | Keys.A) && Hotkey.IsUsable(Keys.F9) && Hotkey.IsUsable(Keys.Control | Keys.A) && !Hotkey.IsUsable(Keys.Control | Keys.ControlKey), "keybinds need Ctrl, Alt or a function key");
+            Check(Hotkey.Text(Keys.Control | Keys.Alt | Keys.D1) == "Ctrl+Alt+1", "keybind text");
+
+            var settings = new Settings(path);
+            settings.Hotkeys[HotAction.Quiet] = Keys.None;
+            settings.Save();
+            Check(new Settings(path).Hotkeys[HotAction.Quiet] == Keys.None, "a removed keybind stays removed");
+            File.WriteAllText(path, """{"Hotkeys":{"Quiet":65,"Nonsense":1}}""");
+            Check(new Settings(path).Hotkeys[HotAction.Quiet] == (Keys.Control | Keys.Alt | Keys.D1), "an unusable saved keybind falls back to the default");
+            File.WriteAllText(path, "{broken");
+            Check(new Settings(path).Hotkeys.Count == 7, "a broken settings file gives defaults");
+        }
+        finally { Directory.Delete(Path.GetDirectoryName(path)!, true); }
+
+        var history = LaptopHistory("""<R xmlns="x"><HistoryEntry LocalStartDate="2025-10-20T01:38:00" FullChargeCapacity="58079"/><HistoryEntry LocalStartDate="2025-10-27T01:38:00" FullChargeCapacity="0"/></R>""");
+        Check(history is [{ Date: "2025-10-20", Full: 58.079 }], "battery history skips empty entries");
+        SamplerRules();
+    }
+
+    static IReadOnlyList<CapacityPoint> LaptopHistory(string xml) => LenovoLaptop.ParseCapacityHistory(XDocument.Parse(xml));
+
+    static void SamplerRules()
+    {
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        var laptop = new FakeLaptop { Battery = new FakeLaptop().Battery with { OnMains = false } };
+        var sampler = new Sampler(laptop);
+        int samples = 0;
+        sampler.Sampled += _ => samples++;
+        sampler.Open(sampler, true);
+        Pump(4500);
+        Check(samples >= 2 && laptop.GpuReads == 1 && laptop.GpuReleases == 1, "on battery the GPU is read once, then released");
+        sampler.Close(sampler);
+        Pump(100);
+        int before = samples;
+        Pump(2500);
+        Check(samples == before && laptop.Stops > 0, "closing the last window stops every reading");
+    }
+
+    static void Pump(int milliseconds)
+    {
+        var clock = Stopwatch.StartNew();
+        while (clock.ElapsedMilliseconds < milliseconds) { Application.DoEvents(); Thread.Sleep(10); }
+    }
+
+    static void Shots(string folder)
+    {
+        foreach (bool dark in new[] { true, false })
+        {
+            Application.SetColorMode(dark ? SystemColorMode.Dark : SystemColorMode.Classic);
+            var name = dark ? "dark" : "light";
+            var laptop = new FakeLaptop { Mode = dark ? PowerMode.Performance : PowerMode.Quiet };
+            var settings = new Settings(TempSettings());
+            var controller = new Controller(laptop, settings);
+            var sampler = new Sampler(laptop);
+            var theme = Theme.Of(dark);
+            Shot(new PanelForm(theme, controller, laptop, sampler), $"{folder}/panel-{name}.png");
+            Shot(new DashboardForm(theme, controller, laptop, sampler), $"{folder}/dashboard-{name}.png");
+            Shot(new KeybindsForm(theme, settings, new Hotkeys(settings, 0)), $"{folder}/keybinds-{name}.png");
+        }
+    }
+
+    static void Shot(Form form, string file)
+    {
+        // The panel closes itself when it loses focus, which must not cut the picture short.
+        bool drawn = false;
+        form.FormClosing += (_, e) => e.Cancel = !drawn;
+        form.Show();
+        Pump(1500);
+        using var image = new Bitmap(form.Width, form.Height);
+        form.DrawToBitmap(image, new Rectangle(Point.Empty, form.Size));
+        image.Save(file);
+        drawn = true;
+        form.Close();
+    }
+
+    static void Live()
+    {
+        using var laptop = new LenovoLaptop();
+        laptop.ReadCpu();
+        Thread.Sleep(500);
+        var cpu = laptop.ReadCpu();
+        Console.WriteLine($"{cpu.Name}: {cpu.Cores} cores, {cpu.ThreadLoad.Length} threads, {cpu.EfficientThread.Count(e => e)} efficient, load {cpu.Load:0.0}%, {cpu.Mhz:0} MHz, {cpu.Celsius} C, {cpu.FanRpm} rpm");
+        Console.WriteLine(laptop.ReadBattery());
+        Console.WriteLine($"GPU state before reading: {laptop.GetGpuState()}");
+        Console.WriteLine(laptop.ReadGpu());
+        Console.WriteLine("GPU apps: " + string.Join(", ", laptop.ReadGpuApps()));
+        Console.WriteLine(laptop.ReadMemory());
+        Console.WriteLine("Top memory: " + string.Join(", ", laptop.ReadTopMemory(3)));
+        Console.WriteLine($"Screen: {laptop.GetRefreshRate()} Hz of [{string.Join(", ", laptop.GetRefreshRates())}]");
+        Console.WriteLine($"Charge limit on: {laptop.GetChargeLimit()?.ToString() ?? "unreadable"}; mode: {laptop.GetMode()?.ToString() ?? "needs admin"}; Vantage: {laptop.VantageRunning()}");
+        var history = laptop.ReadCapacityHistory();
+        Console.WriteLine($"History: {history.Count} entries, {history.FirstOrDefault()} to {history.LastOrDefault()}");
+    }
+
+    static void Measure(bool open)
+    {
+        using var laptop = new LenovoLaptop();
+        using var app = new TrayApp(laptop, new Settings(TempSettings()));
+        if (open) app.OpenDashboard();
+        Pump(5000);
+        var start = Process.GetCurrentProcess().TotalProcessorTime;
+        var clock = Stopwatch.StartNew();
+        // A real message loop, as in the app: DoEvents polling would itself use CPU.
+        using var stop = new System.Threading.Timer(_ => Application.Exit(), null, 40_000, Timeout.Infinite);
+        Application.Run();
+        var used = Process.GetCurrentProcess().TotalProcessorTime - start;
+        Console.WriteLine($"{(open ? "Dashboard open" : "Closed")}: {used.TotalMilliseconds:0} ms CPU in {clock.Elapsed.TotalSeconds:0} s = {used / clock.Elapsed / Environment.ProcessorCount:0.000%} of the whole CPU; {Process.GetCurrentProcess().PrivateMemorySize64 / 1048576} MB private memory");
+    }
+}

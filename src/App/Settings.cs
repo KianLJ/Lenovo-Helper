@@ -1,0 +1,80 @@
+using System.Text.Json;
+
+namespace LenovoHelper;
+
+enum HotAction { TogglePanel, Quiet, Balanced, Performance, ToggleRefreshRate, BatterySaver, ToggleChargeLimit }
+
+sealed class Settings
+{
+    public static readonly string DefaultPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LenovoHelper", "settings.json");
+
+    const Keys CtrlAlt = Keys.Control | Keys.Alt;
+    static readonly Dictionary<HotAction, Keys> DefaultKeys = new()
+    {
+        [HotAction.TogglePanel] = CtrlAlt | Keys.L,
+        [HotAction.Quiet] = CtrlAlt | Keys.D1,
+        [HotAction.Balanced] = CtrlAlt | Keys.D2,
+        [HotAction.Performance] = CtrlAlt | Keys.D3,
+        [HotAction.ToggleRefreshRate] = CtrlAlt | Keys.R,
+        [HotAction.BatterySaver] = CtrlAlt | Keys.B,
+        [HotAction.ToggleChargeLimit] = CtrlAlt | Keys.C,
+    };
+
+    sealed record Stored(bool ChargeToFullOnce, Dictionary<string, int>? Hotkeys);
+
+    readonly string _path;
+
+    /// <summary>The limit is paused and must come back once the battery is full, even after a restart.</summary>
+    public bool ChargeToFullOnce { get; set; }
+    /// <summary>Keys.None means the action has no keybind.</summary>
+    public Dictionary<HotAction, Keys> Hotkeys { get; } = new(DefaultKeys);
+
+    public Settings(string path)
+    {
+        _path = path;
+        Stored? stored;
+        try { stored = JsonSerializer.Deserialize<Stored>(File.ReadAllText(path)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return; }
+        if (stored is null) return;
+        ChargeToFullOnce = stored.ChargeToFullOnce;
+        foreach (var action in Enum.GetValues<HotAction>())
+            if (stored.Hotkeys?.TryGetValue(action.ToString(), out int keys) == true && (keys == 0 || Hotkey.IsUsable((Keys)keys)))
+                Hotkeys[action] = (Keys)keys;
+    }
+
+    public void Save()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        var json = JsonSerializer.Serialize(new Stored(ChargeToFullOnce, Hotkeys.ToDictionary(h => h.Key.ToString(), h => (int)h.Value)));
+        File.WriteAllText(_path + ".tmp", json);
+        File.Move(_path + ".tmp", _path, true);
+    }
+}
+
+static class Hotkey
+{
+    public static bool IsUsable(Keys keys)
+    {
+        var key = keys & Keys.KeyCode;
+        if (key is Keys.None or Keys.ControlKey or Keys.ShiftKey or Keys.Menu or Keys.LWin or Keys.RWin || !Enum.IsDefined(key)) return false;
+        return (keys & (Keys.Control | Keys.Alt)) != 0 || key is >= Keys.F1 and <= Keys.F24;
+    }
+
+    public static string Text(Keys keys)
+    {
+        if (keys == Keys.None) return "Not set";
+        var key = keys & Keys.KeyCode;
+        var name = key is >= Keys.D0 and <= Keys.D9 ? ((char)key).ToString() : key.ToString();
+        return (keys.HasFlag(Keys.Control) ? "Ctrl+" : "") + (keys.HasFlag(Keys.Alt) ? "Alt+" : "") + (keys.HasFlag(Keys.Shift) ? "Shift+" : "") + name;
+    }
+
+    public static string Name(HotAction action) => action switch
+    {
+        HotAction.TogglePanel => "Open or close the panel",
+        HotAction.ToggleRefreshRate => "Switch refresh rate",
+        HotAction.BatterySaver => "Battery saver",
+        HotAction.ToggleChargeLimit => "Charge limit on or off",
+        _ => action.ToString(),
+    };
+}

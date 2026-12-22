@@ -1,0 +1,339 @@
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using LenovoHelper.Hardware;
+
+namespace LenovoHelper;
+
+/// <summary>System-wide keybinds. Windows wakes the app when one is pressed; nothing is polled.</summary>
+sealed class Hotkeys(Settings settings, nint window)
+{
+    [DllImport("user32")] static extern bool RegisterHotKey(nint window, int id, uint modifiers, uint key);
+    [DllImport("user32")] static extern bool UnregisterHotKey(nint window, int id);
+
+    /// <summary>Actions whose keys another app already holds.</summary>
+    public HashSet<HotAction> Failed { get; } = [];
+
+    public void Register()
+    {
+        Unregister();
+        foreach (var (action, keys) in settings.Hotkeys)
+        {
+            if (keys == Keys.None) continue;
+            const uint noRepeat = 0x4000;
+            uint modifiers = noRepeat | (keys.HasFlag(Keys.Alt) ? 1u : 0) | (keys.HasFlag(Keys.Control) ? 2u : 0) | (keys.HasFlag(Keys.Shift) ? 4u : 0);
+            if (!RegisterHotKey(window, (int)action, modifiers, (uint)(keys & Keys.KeyCode))) Failed.Add(action);
+        }
+    }
+
+    public void Unregister()
+    {
+        Failed.Clear();
+        foreach (var action in Enum.GetValues<HotAction>()) UnregisterHotKey(window, (int)action);
+    }
+}
+
+sealed class TrayApp : ApplicationContext
+{
+    public static readonly uint ShowMessage = RegisterWindowMessageW("LenovoHelper.Show");
+    static readonly Guid BatteryPercentage = new("a7ad8041-b45a-4cae-87a3-eecbb468a9e1");
+    const int GpuCheckDelayMs = 60_000, ChargeSettleMs = 120_000;
+
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessageW(string name);
+    [DllImport("user32")] static extern bool ChangeWindowMessageFilter(uint message, uint action);
+    [DllImport("user32")] static extern nint RegisterPowerSettingNotification(nint window, in Guid setting, uint flags);
+    [DllImport("user32")] static extern bool UnregisterPowerSettingNotification(nint handle);
+    [DllImport("user32")] static extern bool DestroyIcon(nint icon);
+
+    readonly ILaptop _laptop;
+    readonly Settings _settings;
+    readonly Controller _controller;
+    readonly Sampler _sampler;
+    readonly Listener _listener;
+    readonly Hotkeys _hotkeys;
+    readonly NotifyIcon _icon;
+    readonly SynchronizationContext _ui;
+    readonly nint _batteryNotice;
+    readonly System.Windows.Forms.Timer _gpuCheck = new() { Interval = GpuCheckDelayMs };
+    readonly System.Windows.Forms.Timer _chargeCheck = new() { Interval = ChargeSettleMs };
+    bool _wasChargingToFull;
+    PanelForm? _panel;
+    DashboardForm? _dashboard;
+    KeybindsForm? _keybinds;
+    Toast? _toast;
+    PowerMode? _mode;
+    bool _onMains = SystemInformation.PowerStatus.PowerLineStatus != PowerLineStatus.Offline;
+    long _panelClosedAt;
+
+    public TrayApp(ILaptop laptop, Settings settings)
+    {
+        (_laptop, _settings) = (laptop, settings);
+        _controller = new Controller(laptop, settings);
+        _sampler = new Sampler(laptop);
+        _listener = new Listener(this);
+        _ui = SynchronizationContext.Current is WindowsFormsSynchronizationContext current ? current : new WindowsFormsSynchronizationContext();
+        SynchronizationContext.SetSynchronizationContext(_ui);
+
+        // An admin app doesn't hear about an Explorer restart unless it asks, and would lose its tray icon.
+        ChangeWindowMessageFilter(RegisterWindowMessageW("TaskbarCreated"), 1);
+
+        var menu = new ContextMenuStrip();
+        foreach (var mode in Enum.GetValues<PowerMode>())
+            menu.Items.Add(new ToolStripMenuItem(mode.ToString(), null, (_, _) => Do(_controller.SetMode(mode))) { Tag = mode });
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Open", null, (_, _) => OpenPanel());
+        menu.Items.Add("Dashboard", null, (_, _) => OpenDashboard());
+        menu.Items.Add("Keybinds", null, (_, _) => OpenKeybinds());
+        menu.Items.Add("Quit", null, (_, _) => ExitThread());
+        menu.Opening += (_, _) => { foreach (var item in menu.Items.OfType<ToolStripMenuItem>()) item.Checked = item.Tag is PowerMode m && m == _mode; };
+
+        _icon = new NotifyIcon { Text = "Lenovo Helper", ContextMenuStrip = menu, Icon = TrayIcon.Draw(null, TrayIcon.DarkTaskbar()), Visible = true };
+        _icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) TogglePanel(fromIcon: true); };
+
+        _hotkeys = new Hotkeys(settings, _listener.Handle);
+        _hotkeys.Register();
+        if (_hotkeys.Failed.Count > 0)
+            _icon.ShowBalloonTip(5000, "Some keybinds are in use", $"Another app already uses the keys for: {string.Join(", ", _hotkeys.Failed.Select(Hotkey.Name))}.", ToolTipIcon.None);
+
+        _controller.Changed += UpdateIcon;
+        laptop.ModeChanged += OnFirmwareMode;
+        _gpuCheck.Tick += (_, _) => { _gpuCheck.Stop(); WarnIfGpuAwake(); };
+        _chargeCheck.Tick += (_, _) => { _chargeCheck.Stop(); FinishFullCharge(settled: true); };
+        _controller.Changed += WatchFullCharge;
+        _batteryNotice = RegisterPowerSettingNotification(_listener.Handle, BatteryPercentage, 0);
+        UpdateIcon();
+        FinishFullCharge();
+    }
+
+    void OnFirmwareMode() => _controller.NotifyChanged();
+
+    async void UpdateIcon()
+    {
+        var mode = await Task.Run(_laptop.GetMode);
+        _ui.Post(_ =>
+        {
+            if (mode == _mode || !_icon.Visible) return;
+            _mode = mode;
+            var old = _icon.Icon;
+            _icon.Icon = TrayIcon.Draw(mode, TrayIcon.DarkTaskbar());
+            _icon.Text = mode is null ? "Lenovo Helper" : $"Lenovo Helper: {mode}";
+            if (old is not null) { DestroyIcon(old.Handle); old.Dispose(); }
+        }, null);
+    }
+
+    // The keybinds and tray menu have no window to report in, so a small pop-up shows the result.
+    async void Do(Task<Outcome> change)
+    {
+        var result = await change;
+        var mode = await Task.Run(_laptop.GetMode);
+        _toast?.Close();
+        _toast = new Toast(Theme.Current(), result.Text, mode);
+        _toast.Show();
+    }
+
+    void OnHotkey(HotAction action)
+    {
+        switch (action)
+        {
+            case HotAction.TogglePanel: TogglePanel(fromIcon: false); break;
+            case HotAction.Quiet: Do(_controller.SetMode(PowerMode.Quiet)); break;
+            case HotAction.Balanced: Do(_controller.SetMode(PowerMode.Balanced)); break;
+            case HotAction.Performance: Do(_controller.SetMode(PowerMode.Performance)); break;
+            case HotAction.ToggleRefreshRate: Do(_controller.ToggleRefreshRate()); break;
+            case HotAction.BatterySaver: Do(_controller.BatterySaver()); break;
+            case HotAction.ToggleChargeLimit: Do(_controller.ToggleChargeLimit()); break;
+        }
+    }
+
+    void TogglePanel(bool fromIcon)
+    {
+        if (_panel is not null) { _panel.Close(); return; }
+        // Clicking the icon first takes focus from the panel, which closes it. Don't reopen it on the same click.
+        if (fromIcon && Environment.TickCount64 - _panelClosedAt < 300) return;
+        OpenPanel();
+    }
+
+    public void OpenPanel()
+    {
+        if (_panel is not null) { _panel.Activate(); return; }
+        _panel = new PanelForm(Theme.Current(), _controller, _laptop, _sampler);
+        _panel.DashboardRequested += OpenDashboard;
+        _panel.KeybindsRequested += OpenKeybinds;
+        _panel.FormClosed += (_, _) => { _panel = null; _panelClosedAt = Environment.TickCount64; };
+        _panel.Show();
+        _panel.Activate();
+    }
+
+    public void OpenDashboard()
+    {
+        if (_dashboard is null)
+        {
+            _dashboard = new DashboardForm(Theme.Current(), _controller, _laptop, _sampler);
+            _dashboard.FormClosed += (_, _) => _dashboard = null;
+            _dashboard.Show();
+        }
+        if (_dashboard.WindowState == FormWindowState.Minimized) _dashboard.WindowState = FormWindowState.Normal;
+        _dashboard.Activate();
+    }
+
+    void OpenKeybinds()
+    {
+        if (_keybinds is null)
+        {
+            _keybinds = new KeybindsForm(Theme.Current(), _settings, _hotkeys);
+            _keybinds.FormClosed += (_, _) => _keybinds = null;
+            _keybinds.Show();
+        }
+        _keybinds.Activate();
+    }
+
+    void OnPowerSourceChanged()
+    {
+        // Also sent when charging stops, which can happen at 99% with no further percentage change.
+        FinishFullCharge();
+        bool mains = SystemInformation.PowerStatus.PowerLineStatus != PowerLineStatus.Offline;
+        if (mains == _onMains) return;
+        _onMains = mains;
+        _gpuCheck.Stop();
+        // Checked once, a minute after unplugging, so the GPU gets time to fall asleep by itself.
+        if (!mains) _gpuCheck.Start();
+    }
+
+    async void WarnIfGpuAwake()
+    {
+        var (awake, apps) = await Task.Run(() =>
+        {
+            if (_laptop.GetGpuState() != GpuState.Awake) return (false, []);
+            var using_ = _laptop.ReadGpuApps();
+            _laptop.ReleaseGpu();
+            return (true, using_);
+        });
+        if (!awake || _onMains) return;
+        _icon.ShowBalloonTip(8000, "The NVIDIA GPU is awake on battery",
+            apps.Count > 0 ? $"In use by: {string.Join(", ", apps.Take(5))}. Closing them can save power." : "No app shows up as using it. An external monitor can also keep it on.", ToolTipIcon.None);
+    }
+
+    // Only when a full charge begins: restarting the timer on every change would turn it into polling.
+    void WatchFullCharge() => _ui.Post(_ =>
+    {
+        bool now = _controller.ChargingToFull, started = now && !_wasChargingToFull;
+        _wasChargingToFull = now;
+        if (started && _icon.Visible) _chargeCheck.Start();
+    }, null);
+
+    async void FinishFullCharge(bool settled = false)
+    {
+        if (!_controller.ChargingToFull) return;
+        // One more look later, in case charging never starts and Windows has nothing further to report.
+        if (!settled) { _chargeCheck.Stop(); _chargeCheck.Start(); }
+        if (await _controller.FinishFullCharge(settled) is { } result)
+            _icon.ShowBalloonTip(5000, "Charge to 100% once", result.Text, ToolTipIcon.None);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _laptop.ModeChanged -= OnFirmwareMode;
+            _controller.Changed -= UpdateIcon;
+            _controller.Changed -= WatchFullCharge;
+            _gpuCheck.Dispose();
+            _chargeCheck.Dispose();
+            _hotkeys.Unregister();
+            if (_batteryNotice != 0) UnregisterPowerSettingNotification(_batteryNotice);
+            _icon.Visible = false;
+            _icon.Dispose();
+            _listener.DestroyHandle();
+        }
+        base.Dispose(disposing);
+    }
+
+    /// <summary>A hidden top-level window: message-only windows don't get power or broadcast messages.</summary>
+    sealed class Listener : NativeWindow
+    {
+        readonly TrayApp _app;
+        public Listener(TrayApp app)
+        {
+            _app = app;
+            CreateHandle(new CreateParams { Caption = "LenovoHelper" });
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            const int hotkey = 0x312, power = 0x218, statusChange = 0xA, settingChange = 0x8013;
+            if (m.Msg == hotkey) _app.OnHotkey((HotAction)(int)m.WParam);
+            else if (m.Msg == power && m.WParam == statusChange) _app.OnPowerSourceChanged();
+            else if (m.Msg == power && m.WParam == settingChange) _app.FinishFullCharge();
+            else if (m.Msg == (int)ShowMessage) _app.OpenPanel();
+            base.WndProc(ref m);
+        }
+    }
+}
+
+/// <summary>One, two or three filled bars for quiet, balanced and performance, so the shape tells you the mode.</summary>
+static class TrayIcon
+{
+    public static bool DarkTaskbar()
+    {
+        using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+        return key?.GetValue("SystemUsesLightTheme") is not 1;
+    }
+
+    public static Icon Draw(PowerMode? mode, bool dark)
+    {
+        using var image = new Bitmap(32, 32);
+        using (var g = Graphics.FromImage(image))
+        {
+            g.SmoothingMode = SmoothingMode.None;
+            var theme = Theme.Of(dark);
+            using var fill = new SolidBrush(theme.Bar(mode));
+            using var outline = new Pen(theme.Bar(mode), 2);
+            for (int i = 0; i < 3; i++)
+            {
+                int height = 12 + i * 8;
+                var bar = new Rectangle(2 + i * 10, 30 - height, 8, height);
+                if (i < (int)(mode ?? 0)) g.FillRectangle(fill, bar);
+                else g.DrawRectangle(outline, bar.X + 1, bar.Y + 1, bar.Width - 2, bar.Height - 2);
+            }
+        }
+        return Icon.FromHandle(image.GetHicon());
+    }
+}
+
+/// <summary>Short result message. Never takes focus, so it doesn't interrupt a game or typing.</summary>
+sealed class Toast : Form
+{
+    readonly System.Windows.Forms.Timer _timer = new() { Interval = 1500 };
+
+    public Toast(Theme theme, string text, PowerMode? mode)
+    {
+        AutoScaleMode = AutoScaleMode.None;
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        (BackColor, ForeColor) = theme.Selected(mode);
+        Font = Style.Title;
+        int pad = 18 * DeviceDpi / 96;
+        var size = TextRenderer.MeasureText(text, Font);
+        ClientSize = new Size(size.Width + pad * 2, size.Height + pad);
+        Controls.Add(new Label { Text = text, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter });
+        var area = Screen.PrimaryScreen!.WorkingArea;
+        Location = new Point(area.Left + (area.Width - Width) / 2, area.Bottom - Height - pad * 3);
+        _timer.Tick += (_, _) => Close();
+        _timer.Start();
+        FormClosed += (_, _) => _timer.Dispose();
+    }
+
+    protected override bool ShowWithoutActivation => true;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            const int noActivate = 0x08000000, toolWindow = 0x80, clickThrough = 0x20;
+            var p = base.CreateParams;
+            p.ExStyle |= noActivate | toolWindow | clickThrough;
+            return p;
+        }
+    }
+}

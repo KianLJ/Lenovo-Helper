@@ -1,1 +1,27 @@
-# Lenovo-Helper
+# Lenovo Helper
+
+A small Windows tray app for controlling a Lenovo LOQ laptop. Built for the LOQ 17IRX10 (83JH); other models are untested.
+
+It switches power modes, refresh rate and the battery charge limit, and shows battery, CPU, GPU and memory details. While its windows are closed it reads nothing and waits for Windows to wake it.
+
+## Run
+
+Needs Windows 11, the .NET 10 SDK or newer, and admin rights (Lenovo's controls require them).
+
+- Try it: `dotnet build src/App -c Release`, then start `src/App/bin/Release/net10.0-windows/LenovoHelper.exe`
+- Install, and start at sign-in: `./install.ps1`
+- Remove: `./install.ps1 -Uninstall`
+
+## Test
+
+`dotnet run --project tests` runs the logic tests against a fake laptop. No test changes a hardware setting.
+
+- `-- --live` prints real readings
+- `-- --shots <folder>` draws every window
+- `-- --measure closed` or `-- --measure open` measures CPU use
+
+## Layout
+
+- `src/Hardware`: everything that talks to the laptop, with no interface code
+- `src/App`: tray icon, panel, dashboard and keybinds
+- `tests`: checks and measuring tools

@@ -1,0 +1,33 @@
+using LenovoHelper.Hardware;
+
+/// <summary>Stands in for the real laptop, so tests never change a setting.</summary>
+sealed class FakeLaptop : ILaptop
+{
+    public PowerMode Mode = PowerMode.Balanced;
+    public bool Limit = true, IgnoreChanges;
+    public int Rate = 165, Stops, GpuReads, GpuReleases;
+    public GpuState Gpu = GpuState.Awake;
+    public BatteryInfo Battery = new(98, true, false, 57.3, 58.5, 60, 92, 13.31, 0, null, null, "LiP");
+
+    public event Action? ModeChanged { add { } remove { } }
+    public PowerMode? GetMode() => Mode;
+    public void SetMode(PowerMode mode) { if (!IgnoreChanges) Mode = mode; }
+    public bool? GetChargeLimit() => Limit;
+    public void SetChargeLimit(bool on) { if (!IgnoreChanges) Limit = on; }
+    public int[] GetRefreshRates() => [60, 165];
+    public int? GetRefreshRate() => Rate;
+    public void SetRefreshRate(int hz) { if (!IgnoreChanges) Rate = hz; }
+    public BatteryInfo? ReadBattery() => Battery;
+    public CpuInfo ReadCpu() => new("13th Gen Intel(R) Core(TM) i5-13450HX", 10,
+        [34, 12, 28, 8, 42, 15, 22, 6, 30, 10, 18, 5, 14, 9, 11, 7], [.. Enumerable.Range(0, 16).Select(i => i >= 12)], 3120, 68, 1800);
+    public GpuInfo ReadGpu() { GpuReads++; return new(Gpu, "NVIDIA GeForce RTX 5050 Laptop GPU", 51, 12, 1450, 7.3, 1.2, 8, 2200); }
+    public GpuState GetGpuState() => Gpu;
+    public void ReleaseGpu() => GpuReleases++;
+    public IReadOnlyList<string> ReadGpuApps() => ["game", "browser"];
+    public MemoryInfo ReadMemory() => new(13.8, 31.7, "2 × 16 GB DDR5 at 4800 MT/s");
+    public IReadOnlyList<(string Name, double Gb)> ReadTopMemory(int count) => [("browser", 3.2), ("editor", 1.4), ("game", 0.9)];
+    public IReadOnlyList<CapacityPoint> ReadCapacityHistory() => [.. Enumerable.Range(0, 30).Select(i => new CapacityPoint($"2026-{i % 12 + 1:00}-01", 59.5 - i * 0.05))];
+    public bool VantageRunning() => true;
+    public void StopReading() => Stops++;
+    public void Dispose() { }
+}
