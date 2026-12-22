@@ -3,6 +3,7 @@ using LenovoHelper.Hardware;
 namespace LenovoHelper;
 
 sealed record Outcome(bool Ok, string Text);
+sealed record AdvancedState(GpuMode? Gpu, KeyboardLight? Light, bool? KeyLock, int[] Rates);
 sealed record State(PowerMode? Mode, bool? ChargeLimit, int[] Rates, int? Rate);
 
 /// <summary>Every hardware change goes through here: one at a time, off the UI thread, and read back before it counts.</summary>
@@ -19,6 +20,8 @@ sealed class Controller(ILaptop laptop, Settings settings)
     public void NotifyChanged() => Changed?.Invoke();
 
     public Task<State> ReadState() => Task.Run(() => new State(laptop.GetMode(), laptop.GetChargeLimit(), laptop.GetRefreshRates(), laptop.GetRefreshRate()));
+
+    public Task<AdvancedState> ReadAdvanced() => Task.Run(() => new AdvancedState(laptop.GetGpuMode(), laptop.GetKeyboardLight(), laptop.GetWindowsKeyLock(), laptop.GetRefreshRates()));
 
     public Task<Outcome> SetMode(PowerMode mode) => Run(() => ApplyMode(mode));
     public Task<Outcome> SetRefreshRate(int hz) => Run(() => ApplyRate(hz));
@@ -41,6 +44,31 @@ sealed class Controller(ILaptop laptop, Settings settings)
         return !mode.Ok ? mode : !rate.Ok ? rate : new Outcome(true, rates.Length < 2 ? "Battery saver: Quiet" : $"Battery saver: Quiet, {rates[0]} Hz");
     });
 
+    public Task<Outcome> SetKeyboardLight(KeyboardLight light) => Run(() =>
+        Apply(() => laptop.SetKeyboardLight(light), () => laptop.GetKeyboardLight() == light, $"Keyboard light {light.ToString().ToLowerInvariant()}"));
+
+    public Task<Outcome> SetWindowsKeyLock(bool locked) => Run(() => ApplyKeyLock(locked));
+
+    public static bool NeedsRestart(GpuMode? from, GpuMode to) => from != to && (from == GpuMode.Dedicated || to == GpuMode.Dedicated);
+
+    public Task<Outcome> SetGpuMode(GpuMode mode) => Run(() =>
+    {
+        bool restart = NeedsRestart(laptop.GetGpuMode(), mode);
+        var result = Apply(() => laptop.SetGpuMode(mode), () => laptop.GetGpuMode() == mode, $"GPU mode: {mode}");
+        return result.Ok && restart ? result with { Text = $"{result.Text}. Restart Windows to finish" } : result;
+    });
+
+    public Task<Outcome> ApplyProfile(Profile profile, string source) => Run(() =>
+    {
+        Outcome[] results =
+        [
+            profile.Mode is { } mode ? ApplyMode(mode) : new(true, ""),
+            // The built-in screen can be off, for example with the lid closed.
+            profile.Rate > 0 && laptop.GetRefreshRates().Contains(profile.Rate) ? ApplyRate(profile.Rate) : new(true, ""),
+        ];
+        return results.FirstOrDefault(r => !r.Ok) ?? new Outcome(true, $"{source}: {string.Join(", ", results.Select(r => r.Text).Where(t => t.Length > 0))}");
+    });
+
     public Task<Outcome> RestoreDefaults() => Run(() =>
     {
         var rates = laptop.GetRefreshRates();
@@ -49,6 +77,7 @@ sealed class Controller(ILaptop laptop, Settings settings)
             ApplyMode(PowerMode.Balanced),
             rates.Length < 2 ? new(true, "") : ApplyRate(rates[^1]),
             laptop.GetChargeLimit() is null ? new(true, "") : ApplyLimit(false),
+            laptop.GetWindowsKeyLock() is null ? new(true, "") : ApplyKeyLock(false),
         ];
         return results.FirstOrDefault(r => !r.Ok) ?? new Outcome(true, "Defaults restored");
     });
@@ -90,6 +119,8 @@ sealed class Controller(ILaptop laptop, Settings settings)
 
     Outcome ApplyMode(PowerMode mode) => Apply(() => laptop.SetMode(mode), () => laptop.GetMode() == mode, mode.ToString());
     Outcome ApplyRate(int hz) => Apply(() => laptop.SetRefreshRate(hz), () => laptop.GetRefreshRate() == hz, $"{hz} Hz");
+
+    Outcome ApplyKeyLock(bool locked) => Apply(() => laptop.SetWindowsKeyLock(locked), () => laptop.GetWindowsKeyLock() == locked, locked ? "Windows key locked" : "Windows key unlocked");
 
     Outcome ApplyLimit(bool on)
     {

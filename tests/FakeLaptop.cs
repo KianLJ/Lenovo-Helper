@@ -14,6 +14,16 @@ sealed class FakeLaptop : ILaptop
     public void SetMode(PowerMode mode) { if (!IgnoreChanges) Mode = mode; }
     public bool? GetChargeLimit() => Limit;
     public void SetChargeLimit(bool on) { if (!IgnoreChanges) Limit = on; }
+    public GpuMode GpuMode = GpuMode.Auto;
+    public KeyboardLight Light = KeyboardLight.High;
+    public bool KeyLock;
+    public GpuMode? GetGpuMode() => GpuMode;
+    public void SetGpuMode(GpuMode mode) { if (!IgnoreChanges) GpuMode = mode; }
+    public KeyboardLight? GetKeyboardLight() => Light;
+    public void SetKeyboardLight(KeyboardLight light) { if (!IgnoreChanges) Light = light; }
+    public bool? GetWindowsKeyLock() => KeyLock;
+    public void SetWindowsKeyLock(bool locked) { if (!IgnoreChanges) KeyLock = locked; }
+    public (int? Cpu, int? Gpu) ReadTemperatures() => (68, 51);
     public int[] GetRefreshRates() => [60, 165];
     public int? GetRefreshRate() => Rate;
     public void SetRefreshRate(int hz) { if (!IgnoreChanges) Rate = hz; }
@@ -25,6 +35,7 @@ sealed class FakeLaptop : ILaptop
     public void ReleaseGpu() => GpuReleases++;
     public IReadOnlyList<string> ReadGpuApps() => ["game", "browser"];
     public MemoryInfo ReadMemory() => new(13.8, 31.7, "2 × 16 GB DDR5 at 4800 MT/s");
+    public double ReadMemoryPercent() => 44;
     public IReadOnlyList<(string Name, double Gb)> ReadTopMemory(int count) => [("browser", 3.2), ("editor", 1.4), ("game", 0.9)];
     public IReadOnlyList<CapacityPoint> ReadCapacityHistory() => [.. Enumerable.Range(0, 30).Select(i => new CapacityPoint($"2026-{i % 12 + 1:00}-01", 59.5 - i * 0.05))];
     public bool VantageRunning() => true;

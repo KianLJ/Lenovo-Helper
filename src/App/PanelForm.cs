@@ -21,7 +21,7 @@ sealed class PanelForm : Form
     Choice<int>? _rate;
     int[] _rates = [];
 
-    public event Action? DashboardRequested, KeybindsRequested;
+    public event Action? DashboardRequested, KeybindsRequested, AdvancedRequested;
 
     public PanelForm(Theme theme, Controller controller, ILaptop laptop, Sampler sampler)
     {
@@ -61,7 +61,7 @@ sealed class PanelForm : Form
 
         var extras = AddButtons(("Battery saver", () => Do(controller.BatterySaver())), ("Charge to 100% once", () => Do(controller.ChargeToFullOnce())));
         _once = (Button)extras.Controls[1];
-        AddButtons(("Dashboard", () => DashboardRequested?.Invoke()), ("Keybinds", () => KeybindsRequested?.Invoke()), ("Restore defaults", () => Do(controller.RestoreDefaults())));
+        AddButtons(("Dashboard", () => DashboardRequested?.Invoke()), ("Keybinds", () => KeybindsRequested?.Invoke()), ("Advanced", () => AdvancedRequested?.Invoke()));
         _status = Add(new Label { Font = Style.Small, ForeColor = theme.Muted, AutoEllipsis = true, AccessibleRole = AccessibleRole.StatusBar }, 32, 8);
 
         SizeChanged += (_, _) => PlaceAtTray();

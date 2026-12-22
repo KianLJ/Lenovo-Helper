@@ -1,8 +1,16 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using LenovoHelper.Hardware;
 
 namespace LenovoHelper;
 
 enum HotAction { TogglePanel, Quiet, Balanced, Performance, ToggleRefreshRate, BatterySaver, ToggleChargeLimit }
+
+/// <summary>What to switch to when the power source changes. Null and 0 mean leave it alone.</summary>
+sealed record Profile(PowerMode? Mode, int Rate)
+{
+    [JsonIgnore] public bool IsValid => (Mode is null || Enum.IsDefined(Mode.Value)) && Rate is >= 0 and <= 1000;
+}
 
 sealed class Settings
 {
@@ -21,7 +29,7 @@ sealed class Settings
         [HotAction.ToggleChargeLimit] = CtrlAlt | Keys.C,
     };
 
-    sealed record Stored(bool ChargeToFullOnce, Dictionary<string, int>? Hotkeys);
+    sealed record Stored(bool ChargeToFullOnce, Dictionary<string, int>? Hotkeys, bool AutoSwitch = false, Profile? OnMains = null, Profile? OnBattery = null, bool History = false, bool HeatAlerts = false);
 
     readonly string _path;
 
@@ -29,6 +37,12 @@ sealed class Settings
     public bool ChargeToFullOnce { get; set; }
     /// <summary>Keys.None means the action has no keybind.</summary>
     public Dictionary<HotAction, Keys> Hotkeys { get; } = new(DefaultKeys);
+
+    public bool AutoSwitch { get; set; }
+    public Profile OnMains { get; set; } = new(PowerMode.Balanced, 165);
+    public Profile OnBattery { get; set; } = new(PowerMode.Quiet, 60);
+    public bool History { get; set; }
+    public bool HeatAlerts { get; set; }
 
     public Settings(string path)
     {
@@ -38,6 +52,9 @@ sealed class Settings
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return; }
         if (stored is null) return;
         ChargeToFullOnce = stored.ChargeToFullOnce;
+        (AutoSwitch, History, HeatAlerts) = (stored.AutoSwitch, stored.History, stored.HeatAlerts);
+        if (stored.OnMains is { IsValid: true } mains) OnMains = mains;
+        if (stored.OnBattery is { IsValid: true } battery) OnBattery = battery;
         foreach (var action in Enum.GetValues<HotAction>())
             if (stored.Hotkeys?.TryGetValue(action.ToString(), out int keys) == true && (keys == 0 || Hotkey.IsUsable((Keys)keys)))
                 Hotkeys[action] = (Keys)keys;
@@ -46,7 +63,7 @@ sealed class Settings
     public void Save()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        var json = JsonSerializer.Serialize(new Stored(ChargeToFullOnce, Hotkeys.ToDictionary(h => h.Key.ToString(), h => (int)h.Value)));
+        var json = JsonSerializer.Serialize(new Stored(ChargeToFullOnce, Hotkeys.ToDictionary(h => h.Key.ToString(), h => (int)h.Value), AutoSwitch, OnMains, OnBattery, History, HeatAlerts));
         File.WriteAllText(_path + ".tmp", json);
         File.Move(_path + ".tmp", _path, true);
     }

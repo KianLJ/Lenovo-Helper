@@ -1,5 +1,9 @@
 namespace LenovoHelper.Hardware;
 
+/// <summary>Auto switches the NVIDIA GPU off on battery. Dedicated uses only the NVIDIA GPU, and entering or leaving it needs a restart.</summary>
+public enum GpuMode { Hybrid, Integrated, Auto, Dedicated }
+public enum KeyboardLight { Off, Low, High }
+
 public enum PowerMode { Quiet = 1, Balanced = 2, Performance = 3 }
 
 /// <summary>Capacities in Wh, power in W (negative while draining). Null means the battery did not report it.</summary>
@@ -33,6 +37,17 @@ public interface ILaptop : IDisposable
     bool? GetChargeLimit();
     void SetChargeLimit(bool on);
 
+    // Null means this laptop doesn't offer the control.
+    GpuMode? GetGpuMode();
+    void SetGpuMode(GpuMode mode);
+    KeyboardLight? GetKeyboardLight();
+    void SetKeyboardLight(KeyboardLight light);
+    bool? GetWindowsKeyLock();
+    void SetWindowsKeyLock(bool locked);
+
+    /// <summary>A cheap reading for the background history. The GPU is null unless it is already awake.</summary>
+    (int? Cpu, int? Gpu) ReadTemperatures();
+
     /// <summary>The slowest (60 Hz or above) and fastest rates of the built-in screen. Empty if it is off.</summary>
     int[] GetRefreshRates();
     int? GetRefreshRate();
@@ -47,6 +62,8 @@ public interface ILaptop : IDisposable
     void ReleaseGpu();
     IReadOnlyList<string> ReadGpuApps();
     MemoryInfo ReadMemory();
+    /// <summary>Skips the memory stick details, whose first lookup is slow.</summary>
+    double ReadMemoryPercent();
     IReadOnlyList<(string Name, double Gb)> ReadTopMemory(int count);
     IReadOnlyList<CapacityPoint> ReadCapacityHistory();
     bool VantageRunning();

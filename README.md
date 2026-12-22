@@ -2,7 +2,9 @@
 
 A small Windows tray app for controlling a Lenovo LOQ laptop. Built for the LOQ 17IRX10 (83JH); other models are untested.
 
-It switches power modes, refresh rate and the battery charge limit, and shows battery, CPU, GPU and memory details. While its windows are closed it reads nothing and waits for Windows to wake it.
+It switches power modes, refresh rate, GPU mode, keyboard light, the Windows key lock and the battery charge limit, and shows battery, CPU, GPU and memory details. It can also switch settings when you plug in or unplug.
+
+While its windows are closed it reads nothing and waits for Windows to wake it. History graphs and heat alerts are the exception: they are off by default and take one reading a minute.
 
 ## Run
 
@@ -18,7 +20,7 @@ Needs Windows 11, the .NET 10 SDK or newer, and admin rights (Lenovo's controls 
 
 - `-- --live` prints real readings
 - `-- --shots <folder>` draws every window
-- `-- --measure closed` or `-- --measure open` measures CPU use
+- `-- --measure closed` measures CPU use. Also takes `open` and `background`
 
 ## Layout
 

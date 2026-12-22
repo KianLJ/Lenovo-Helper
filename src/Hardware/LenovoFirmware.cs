@@ -47,14 +47,50 @@ sealed class LenovoFirmware : IDisposable
     public void SetMode(PowerMode mode)
     {
         if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
-        if (_gameZone is null) throw new InvalidOperationException("Lenovo's power mode control isn't available.");
+        Send("SetSmartFanMode", "Data", (uint)mode);
+    }
+
+    void Send(string method, string parameter, uint value)
+    {
+        if (_gameZone is null) throw new InvalidOperationException("Lenovo's controls aren't available.");
         lock (_lock)
         {
-            using var input = _gameZone.GetMethodParameters("SetSmartFanMode");
-            input["Data"] = (uint)mode;
-            using var _ = _gameZone.InvokeMethod("SetSmartFanMode", input, null);
+            using var input = _gameZone.GetMethodParameters(method);
+            input[parameter] = value;
+            using var _ = _gameZone.InvokeMethod(method, input, null);
         }
     }
+
+    uint? Zone(string method) => Get(_gameZone, method, "Data");
+
+    public bool? GetWindowsKeyLock() => Zone("IsSupportDisableWinKey") > 0 && Zone("GetWinKeyStatus") is { } locked ? locked != 0 : null;
+    public void SetWindowsKeyLock(bool locked) => Send("SetWinKeyStatus", "Data", locked ? 1u : 0);
+
+    public GpuMode? GetGpuMode()
+    {
+        if (!(Zone("IsSupportGSync") > 0 && Zone("IsSupportIGPUMode") > 0)) return null;
+        return (Zone("GetGSyncStatus"), Zone("GetIGPUModeStatus")) switch
+        {
+            (1, _) => GpuMode.Dedicated,
+            (0, 0) => GpuMode.Hybrid,
+            (0, 1) => GpuMode.Integrated,
+            (0, 2) => GpuMode.Auto,
+            _ => null,
+        };
+    }
+
+    public void SetGpuMode(GpuMode mode)
+    {
+        uint dedicated = mode == GpuMode.Dedicated ? 1u : 0;
+        if (Zone("GetGSyncStatus") != dedicated) Send("SetGSyncStatus", "Data", dedicated);
+        // The dedicated mode ignores this second setting, so it keeps its value.
+        if (mode != GpuMode.Dedicated && Zone("GetIGPUModeStatus") != (uint)mode) Send("SetIGPUModeStatus", "mode", (uint)mode);
+    }
+
+    /// <summary>Tells the firmware whether Windows still sees the NVIDIA GPU, which lets it finish connecting or disconnecting it.</summary>
+    public void NotifyGpu(bool present) => Send("NotifyDGPUStatus", "status", present ? 1u : 0);
+
+    public int? GpuCelsius => (int?)Zone("GetGPUTemp");
 
     public int? CpuCelsius => Feature(CpuTemp);
     public int? CpuFanRpm => Feature(CpuFan);

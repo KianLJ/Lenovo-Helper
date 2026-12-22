@@ -18,6 +18,8 @@ public sealed class LenovoLaptop : ILaptop
     readonly Cpu _cpu = new();
     readonly Gpu _gpu = new();
     string? _sticks;
+    CancellationTokenSource? _gpuChange;
+    long _keepOffGpuUntil;
 
     public event Action? ModeChanged
     {
@@ -37,16 +39,69 @@ public sealed class LenovoLaptop : ILaptop
     public IReadOnlyList<CapacityPoint> ReadCapacityHistory() => Battery.History();
     public static IReadOnlyList<CapacityPoint> ParseCapacityHistory(System.Xml.Linq.XDocument report) => Battery.ParseHistory(report);
     public CpuInfo ReadCpu() { lock (_reading) return _cpu.Read(_firmware.CpuCelsius, _firmware.CpuFanRpm); }
-    public GpuInfo ReadGpu() { lock (_reading) return _gpu.Read(_firmware.GpuFanRpm); }
+    public GpuInfo ReadGpu()
+    {
+        lock (_reading)
+            return Environment.TickCount64 < _keepOffGpuUntil ? new GpuInfo(_gpu.State()) : _gpu.Read(_firmware.GpuFanRpm);
+    }
+
     public GpuState GetGpuState() { lock (_reading) return _gpu.State(); }
     public void ReleaseGpu() { lock (_reading) _gpu.Dispose(); }
-    public IReadOnlyList<string> ReadGpuApps() { lock (_reading) return _gpu.Apps(); }
+    public IReadOnlyList<string> ReadGpuApps() { lock (_reading) return Environment.TickCount64 < _keepOffGpuUntil ? [] : _gpu.Apps(); }
+
+    public (int? Cpu, int? Gpu) ReadTemperatures() => (_firmware.CpuCelsius, GetGpuState() == GpuState.Awake ? _firmware.GpuCelsius : null);
+
+    public GpuMode? GetGpuMode() => _firmware.GetGpuMode();
+    public KeyboardLight? GetKeyboardLight() => Lighting.Get();
+    public void SetKeyboardLight(KeyboardLight light) => Lighting.Set(light);
+    public bool? GetWindowsKeyLock() => _firmware.GetWindowsKeyLock();
+    public void SetWindowsKeyLock(bool locked) => _firmware.SetWindowsKeyLock(locked);
+
+    public void SetGpuMode(GpuMode mode)
+    {
+        const int settleMs = 5000, attempts = 5;
+        _gpuChange?.Cancel();
+        // An open NVML handle would stop the GPU from disconnecting.
+        lock (_reading)
+        {
+            _keepOffGpuUntil = Environment.TickCount64 + settleMs * (attempts + 1);
+            _gpu.Dispose();
+        }
+        bool restart = mode == GpuMode.Dedicated || _firmware.GetGpuMode() == GpuMode.Dedicated;
+        _firmware.SetGpuMode(mode);
+        if (restart) return;
+
+        var change = _gpuChange = new CancellationTokenSource();
+        _ = Task.Run(async () =>
+        {
+            for (int i = 0; i < (mode == GpuMode.Integrated ? attempts : 1); i++)
+            {
+                await Task.Delay(settleMs, change.Token);
+                bool present = GetGpuState() != GpuState.Missing;
+                if (mode == GpuMode.Integrated && !present) return;
+                try { _firmware.NotifyGpu(present); }
+                catch (ManagementException) { return; }
+            }
+        }, change.Token);
+    }
 
     public MemoryInfo ReadMemory()
     {
+        var status = MemoryNow();
+        return new MemoryInfo((status.Total - status.Free) / Gb, status.Total / Gb, _sticks ??= Sticks());
+    }
+
+    public double ReadMemoryPercent()
+    {
+        var status = MemoryNow();
+        return 100.0 * (status.Total - status.Free) / status.Total;
+    }
+
+    static MemoryStatus MemoryNow()
+    {
         var status = new MemoryStatus { Length = (uint)Marshal.SizeOf<MemoryStatus>() };
         GlobalMemoryStatusEx(ref status);
-        return new MemoryInfo((status.Total - status.Free) / Gb, status.Total / Gb, _sticks ??= Sticks());
+        return status;
     }
 
     static string Sticks()
@@ -84,5 +139,5 @@ public sealed class LenovoLaptop : ILaptop
         lock (_reading) { _cpu.Dispose(); _gpu.Dispose(); }
     }
 
-    public void Dispose() { StopReading(); _firmware.Dispose(); }
+    public void Dispose() { _gpuChange?.Cancel(); StopReading(); _firmware.Dispose(); }
 }

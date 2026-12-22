@@ -11,12 +11,15 @@ sealed class DashboardForm : Form
     readonly Choice<PowerMode> _mode;
     readonly Section _battery, _cpu, _gpu, _memory, _history;
     readonly Button _showHistory;
+    readonly Section[] _hour;
+    readonly Recorder _recorder;
     Sample? _last;
     PowerMode? _current;
 
-    public DashboardForm(Theme theme, Controller controller, ILaptop laptop, Sampler sampler)
+    public DashboardForm(Theme theme, Controller controller, ILaptop laptop, Sampler sampler, Recorder recorder)
     {
         (_theme, _controller, _laptop, _sampler) = (theme, controller, laptop, sampler);
+        _recorder = recorder;
         Text = "Lenovo Helper dashboard";
         AutoScaleMode = AutoScaleMode.None;
         BackColor = theme.Back;
@@ -38,13 +41,16 @@ sealed class DashboardForm : Form
         _cpu = Place(new Section(theme, Graphic.Threads), left, 334, half, 278);
         _gpu = Place(new Section(theme, Graphic.Bar), left + width - half, 334, half, 278);
         _memory = Place(new Section(theme, Graphic.Bar), left, 616, width, 186);
-        _history = Place(new Section(theme, Graphic.History), left, 806, width, 186);
+        const int third = 240, gap = (width - third * 3) / 2;
+        _hour = recorder.KeepsHistory ? [.. Enumerable.Range(0, 3).Select(i => Place(new Section(theme, Graphic.History), left + i * (third + gap), 806, third, 186))] : [];
+        _history = Place(new Section(theme, Graphic.History), left, _hour.Length > 0 ? 996 : 806, width, 186);
         _history.Visible = false;
         ClientSize = new Size(S(width + left * 2), Math.Min(S(812), Screen.PrimaryScreen!.WorkingArea.Height - S(60)));
         if (ClientSize.Height < S(812)) Width += SystemInformation.VerticalScrollBarWidth;
 
         controller.Changed += OnChanged;
         sampler.Sampled += OnSample;
+        recorder.Recorded += ShowHour;
     }
 
     int S(int pixels) => pixels * DeviceDpi / 96;
@@ -79,6 +85,7 @@ sealed class DashboardForm : Form
         _current = state.Mode;
         _mode.Select(state.Mode, state.Mode);
         if (_last is not null) OnSample(_last);
+        ShowHour();
     }
 
     void OnChanged() { if (IsHandleCreated && !IsDisposed) BeginInvoke(async () => await RefreshState()); }
@@ -90,6 +97,23 @@ sealed class DashboardForm : Form
         _cpu.Show(CpuContent(s.Cpu), _current);
         _gpu.Show(GpuContent(s), _current);
         _memory.Show(MemoryContent(s), _current);
+    }
+
+    void ShowHour()
+    {
+        if (_hour.Length == 0) return;
+        var points = _recorder.Points;
+        ShowOne(_hour[0], "CPU temperature, last hour", p => p.Cpu, 100, v => $"{v:0} °C");
+        ShowOne(_hour[1], "Battery drain, last hour", p => p.DrainWatts, 100, v => $"{v:0.0} W");
+        ShowOne(_hour[2], "Memory in use, last hour", p => p.MemoryPercent, 100, v => $"{v:0}%");
+
+        void ShowOne(Section section, string title, Func<Reading, double?> pick, double top, Func<double, string> text)
+        {
+            var values = points.Select(pick).ToArray();
+            var known = values.OfType<double>().ToArray();
+            var bars = Enumerable.Repeat(float.NaN, Recorder.Minutes - values.Length).Concat(values.Select(v => v is { } x ? (float)(x / top) : float.NaN));
+            section.Show(new(title, known.Length == 0 ? "No data" : text(known[^1]), known.Length == 0 ? "The first reading takes a minute" : $"Highest {text(known.Max())}", [], [.. bars]), _current);
+        }
     }
 
     static Section.Content BatteryContent(BatteryInfo? b)
@@ -179,6 +203,7 @@ sealed class DashboardForm : Form
     {
         _controller.Changed -= OnChanged;
         _sampler.Sampled -= OnSample;
+        _recorder.Recorded -= ShowHour;
         _sampler.Close(this);
         base.OnFormClosed(e);
     }

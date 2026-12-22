@@ -3,7 +3,7 @@ using System.Xml.Linq;
 using LenovoHelper;
 using LenovoHelper.Hardware;
 
-// No argument: logic tests. --shots <folder>: draw every window. --live: read this laptop. --measure closed|open: CPU use.
+// No argument: logic tests. --shots <folder>: draw every window. --live: read this laptop. --measure closed|open|background: CPU use.
 // None of these changes a hardware setting.
 static class Tests
 {
@@ -20,7 +20,7 @@ static class Tests
         {
             case "--shots": Shots(args[1]); break;
             case "--live": Live(); break;
-            case "--measure": Measure(args[1] == "open"); break;
+            case "--measure": Measure(args[1]); break;
             default: Logic().GetAwaiter().GetResult(); break;
         }
         return _failed;
@@ -66,7 +66,14 @@ static class Tests
             await restarted.SetChargeLimit(true);
             Check(!new Settings(path).ChargeToFullOnce, "changing the limit by hand cancels charge once");
 
-            Check((await controller.RestoreDefaults()).Ok && laptop is { Mode: PowerMode.Balanced, Rate: 165, Limit: false }, "defaults restored");
+            laptop.KeyLock = true;
+            Check((await controller.SetKeyboardLight(KeyboardLight.Low)).Ok && laptop.Light == KeyboardLight.Low, "keyboard light is set");
+            Check((await controller.SetGpuMode(GpuMode.Hybrid)).Text == "GPU mode: Hybrid", "auto to hybrid needs no restart");
+            Check((await controller.SetGpuMode(GpuMode.Dedicated)).Text.Contains("Restart") && (await controller.SetGpuMode(GpuMode.Auto)).Text.Contains("Restart"), "NVIDIA only asks for a restart, both ways");
+            laptop.Mode = PowerMode.Balanced; laptop.Rate = 165;
+            Check((await controller.ApplyProfile(new Profile(PowerMode.Quiet, 60), "On battery")).Text == "On battery: Quiet, 60 Hz" && laptop is { Mode: PowerMode.Quiet, Rate: 60 }, "a power profile applies both settings");
+            Check((await controller.ApplyProfile(new Profile(null, 75), "Plugged in")).Ok && laptop is { Mode: PowerMode.Quiet, Rate: 60 }, "a profile leaves alone what it doesn't cover");
+            Check((await controller.RestoreDefaults()).Ok && !laptop.KeyLock && laptop is { Mode: PowerMode.Balanced, Rate: 165, Limit: false }, "defaults restored");
             laptop.IgnoreChanges = true;
             Check(!(await controller.SetMode(PowerMode.Quiet)).Ok, "a change the laptop ignores is reported as failed");
 
@@ -80,6 +87,12 @@ static class Tests
             Check(new Settings(path).Hotkeys[HotAction.Quiet] == Keys.None, "a removed keybind stays removed");
             File.WriteAllText(path, """{"Hotkeys":{"Quiet":65,"Nonsense":1}}""");
             Check(new Settings(path).Hotkeys[HotAction.Quiet] == (Keys.Control | Keys.Alt | Keys.D1), "an unusable saved keybind falls back to the default");
+            Check(new Settings(path) is { AutoSwitch: false, History: false, HeatAlerts: false, OnBattery: { Mode: PowerMode.Quiet, Rate: 60 } }, "settings from version 1 load with version 2 features off");
+            var saved = new Settings(path) { AutoSwitch = true, OnMains = new Profile(null, 0), HeatAlerts = true };
+            saved.Save();
+            Check(new Settings(path) is { AutoSwitch: true, HeatAlerts: true, OnMains: { Mode: null, Rate: 0 } }, "version 2 settings are saved");
+            File.WriteAllText(path, """{"OnMains":{"Mode":9,"Rate":-5}}""");
+            Check(new Settings(path).OnMains == new Profile(PowerMode.Balanced, 165), "an invalid profile falls back to the default");
             File.WriteAllText(path, "{broken");
             Check(new Settings(path).Hotkeys.Count == 7, "a broken settings file gives defaults");
         }
@@ -87,7 +100,28 @@ static class Tests
 
         var history = LaptopHistory("""<R xmlns="x"><HistoryEntry LocalStartDate="2025-10-20T01:38:00" FullChargeCapacity="58079"/><HistoryEntry LocalStartDate="2025-10-27T01:38:00" FullChargeCapacity="0"/></R>""");
         Check(history is [{ Date: "2025-10-20", Full: 58.079 }], "battery history skips empty entries");
+        HeatRules();
         SamplerRules();
+    }
+
+    static void HeatRules()
+    {
+        var settings = new Settings(TempSettings()) { HeatAlerts = true, History = true };
+        using var recorder = new Recorder(new FakeLaptop(), settings);
+        int alerts = 0;
+        recorder.TooHot += _ => alerts++;
+        void Feed(double? cpu, int times) { for (int i = 0; i < times; i++) recorder.Add(new Reading(cpu, null, 0, 40)); }
+        Feed(97, 2); Feed(80, 1); Feed(97, 2);
+        Check(alerts == 0, "a short hot spell gives no alert");
+        Feed(97, 20);
+        Check(alerts == 1, "a long hot spell alerts once");
+        Feed(null, 1); Feed(97, 3);
+        Check(alerts == 2, "a new hot spell alerts again");
+        Feed(70, 100);
+        Check(recorder.Points.Count == Recorder.Minutes, "history keeps one hour");
+        settings.History = settings.HeatAlerts = false;
+        recorder.Update();
+        Check(recorder.Points.Count == 0, "turning history off clears it");
     }
 
     static IReadOnlyList<CapacityPoint> LaptopHistory(string xml) => LenovoLaptop.ParseCapacityHistory(XDocument.Parse(xml));
@@ -126,9 +160,13 @@ static class Tests
             var controller = new Controller(laptop, settings);
             var sampler = new Sampler(laptop);
             var theme = Theme.Of(dark);
+            settings.History = true;
+            using var recorder = new Recorder(laptop, settings);
+            for (int i = 0; i < 45; i++) recorder.Add(new Reading(60 + 25 * Math.Sin(i / 6.0), 50, 14 + 6 * Math.Cos(i / 9.0), 40 + i / 4.0));
             Shot(new PanelForm(theme, controller, laptop, sampler), $"{folder}/panel-{name}.png");
-            Shot(new DashboardForm(theme, controller, laptop, sampler), $"{folder}/dashboard-{name}.png");
+            Shot(new DashboardForm(theme, controller, laptop, sampler, recorder), $"{folder}/dashboard-{name}.png");
             Shot(new KeybindsForm(theme, settings, new Hotkeys(settings, 0)), $"{folder}/keybinds-{name}.png");
+            Shot(new AdvancedForm(theme, controller, settings, recorder), $"{folder}/advanced-{name}.png");
         }
     }
 
@@ -139,6 +177,7 @@ static class Tests
         form.FormClosing += (_, e) => e.Cancel = !drawn;
         form.Show();
         Pump(1500);
+        if (form is DashboardForm) { form.AutoScrollPosition = new Point(0, 2000); Pump(200); }
         using var image = new Bitmap(form.Width, form.Height);
         form.DrawToBitmap(image, new Rectangle(Point.Empty, form.Size));
         image.Save(file);
@@ -160,23 +199,24 @@ static class Tests
         Console.WriteLine(laptop.ReadMemory());
         Console.WriteLine("Top memory: " + string.Join(", ", laptop.ReadTopMemory(3)));
         Console.WriteLine($"Screen: {laptop.GetRefreshRate()} Hz of [{string.Join(", ", laptop.GetRefreshRates())}]");
-        Console.WriteLine($"Charge limit on: {laptop.GetChargeLimit()?.ToString() ?? "unreadable"}; mode: {laptop.GetMode()?.ToString() ?? "needs admin"}; Vantage: {laptop.VantageRunning()}");
+        Console.WriteLine($"Charge limit on: {laptop.GetChargeLimit()?.ToString() ?? "unreadable"}; mode: {laptop.GetMode()?.ToString() ?? "needs admin"}; Vantage: {laptop.VantageRunning()}; keyboard light: {laptop.GetKeyboardLight()?.ToString() ?? "not found"}");
         var history = laptop.ReadCapacityHistory();
         Console.WriteLine($"History: {history.Count} entries, {history.FirstOrDefault()} to {history.LastOrDefault()}");
     }
 
-    static void Measure(bool open)
+    static void Measure(string what)
     {
         using var laptop = new LenovoLaptop();
-        using var app = new TrayApp(laptop, new Settings(TempSettings()));
+        bool open = what == "open", background = what == "background";
+        using var app = new TrayApp(laptop, new Settings(TempSettings()) { History = background, HeatAlerts = background });
         if (open) app.OpenDashboard();
         Pump(5000);
         var start = Process.GetCurrentProcess().TotalProcessorTime;
         var clock = Stopwatch.StartNew();
         // A real message loop, as in the app: DoEvents polling would itself use CPU.
-        using var stop = new System.Threading.Timer(_ => Application.Exit(), null, 40_000, Timeout.Infinite);
+        using var stop = new System.Threading.Timer(_ => Application.Exit(), null, background ? 62_000 : 40_000, Timeout.Infinite);
         Application.Run();
         var used = Process.GetCurrentProcess().TotalProcessorTime - start;
-        Console.WriteLine($"{(open ? "Dashboard open" : "Closed")}: {used.TotalMilliseconds:0} ms CPU in {clock.Elapsed.TotalSeconds:0} s = {used / clock.Elapsed / Environment.ProcessorCount:0.000%} of the whole CPU; {Process.GetCurrentProcess().PrivateMemorySize64 / 1048576} MB private memory");
+        Console.WriteLine($"{what}: {used.TotalMilliseconds:0} ms CPU in {clock.Elapsed.TotalSeconds:0} s = {used / clock.Elapsed / Environment.ProcessorCount:0.000%} of the whole CPU; {Process.GetCurrentProcess().PrivateMemorySize64 / 1048576} MB private memory");
     }
 }

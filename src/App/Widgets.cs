@@ -22,7 +22,7 @@ sealed class Choice<T> : TableLayoutPanel where T : struct
         BackColor = theme.Raised;
         foreach (var (value, text) in options)
         {
-            ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / options.Length));
+            ColumnStyles.Add(new ColumnStyle(SizeType.Percent, text.Length + 8));
             var button = Style.Button(theme, text);
             button.AccessibleRole = AccessibleRole.RadioButton;
             button.Dock = DockStyle.Fill;
@@ -163,11 +163,12 @@ sealed class Section(Theme theme, Graphic graphic) : Control
 
     int Columns(Graphics g, Content c, int y, Brush fill)
     {
-        int height = S(60), gap = S(3), split = c.Split > 0 ? S(10) : 0;
+        int height = S(60), gap = S(graphic == Graphic.History ? 1 : 3), split = c.Split > 0 ? S(10) : 0;
         if (c.Bars.Length == 0) return height;
         float width = (Width - split - gap * (c.Bars.Length - 1)) / (float)c.Bars.Length;
         for (int i = 0; i < c.Bars.Length; i++)
         {
+            if (float.IsNaN(c.Bars[i])) continue;
             float bar = Math.Max(S(2), height * Math.Clamp(c.Bars[i], 0, 1));
             g.FillRectangle(fill, i * (width + gap) + (c.Split > 0 && i >= c.Split ? split : 0), y + height - bar, width, bar);
         }

@@ -59,6 +59,8 @@ sealed class TrayApp : ApplicationContext
     PanelForm? _panel;
     DashboardForm? _dashboard;
     KeybindsForm? _keybinds;
+    AdvancedForm? _advanced;
+    readonly Recorder _recorder;
     Toast? _toast;
     PowerMode? _mode;
     bool _onMains = SystemInformation.PowerStatus.PowerLineStatus != PowerLineStatus.Offline;
@@ -69,6 +71,7 @@ sealed class TrayApp : ApplicationContext
         (_laptop, _settings) = (laptop, settings);
         _controller = new Controller(laptop, settings);
         _sampler = new Sampler(laptop);
+        _recorder = new Recorder(laptop, settings);
         _listener = new Listener(this);
         _ui = SynchronizationContext.Current is WindowsFormsSynchronizationContext current ? current : new WindowsFormsSynchronizationContext();
         SynchronizationContext.SetSynchronizationContext(_ui);
@@ -83,6 +86,7 @@ sealed class TrayApp : ApplicationContext
         menu.Items.Add("Open", null, (_, _) => OpenPanel());
         menu.Items.Add("Dashboard", null, (_, _) => OpenDashboard());
         menu.Items.Add("Keybinds", null, (_, _) => OpenKeybinds());
+        menu.Items.Add("Advanced", null, (_, _) => OpenAdvanced());
         menu.Items.Add("Quit", null, (_, _) => ExitThread());
         menu.Opening += (_, _) => { foreach (var item in menu.Items.OfType<ToolStripMenuItem>()) item.Checked = item.Tag is PowerMode m && m == _mode; };
 
@@ -100,6 +104,8 @@ sealed class TrayApp : ApplicationContext
         _chargeCheck.Tick += (_, _) => { _chargeCheck.Stop(); FinishFullCharge(settled: true); };
         _controller.Changed += WatchFullCharge;
         _batteryNotice = RegisterPowerSettingNotification(_listener.Handle, BatteryPercentage, 0);
+        _recorder.TooHot += text => _icon.ShowBalloonTip(8000, "Running hot", text, ToolTipIcon.None);
+        _recorder.Update();
         UpdateIcon();
         FinishFullCharge();
     }
@@ -158,6 +164,7 @@ sealed class TrayApp : ApplicationContext
         _panel = new PanelForm(Theme.Current(), _controller, _laptop, _sampler);
         _panel.DashboardRequested += OpenDashboard;
         _panel.KeybindsRequested += OpenKeybinds;
+        _panel.AdvancedRequested += OpenAdvanced;
         _panel.FormClosed += (_, _) => { _panel = null; _panelClosedAt = Environment.TickCount64; };
         _panel.Show();
         _panel.Activate();
@@ -167,7 +174,7 @@ sealed class TrayApp : ApplicationContext
     {
         if (_dashboard is null)
         {
-            _dashboard = new DashboardForm(Theme.Current(), _controller, _laptop, _sampler);
+            _dashboard = new DashboardForm(Theme.Current(), _controller, _laptop, _sampler, _recorder);
             _dashboard.FormClosed += (_, _) => _dashboard = null;
             _dashboard.Show();
         }
@@ -186,6 +193,25 @@ sealed class TrayApp : ApplicationContext
         _keybinds.Activate();
     }
 
+    public void OpenAdvanced()
+    {
+        if (_advanced is null)
+        {
+            _advanced = new AdvancedForm(Theme.Current(), _controller, _settings, _recorder);
+            _advanced.FormClosed += (_, _) => _advanced = null;
+            _advanced.Show();
+        }
+        _advanced.Activate();
+    }
+
+    // The firmware can change mode by itself when the charger moves, so this waits and goes last.
+    async void SwitchProfile(bool mains)
+    {
+        await Task.Delay(2000);
+        if (mains != _onMains || !_settings.AutoSwitch) return;
+        Do(_controller.ApplyProfile(mains ? _settings.OnMains : _settings.OnBattery, mains ? "Plugged in" : "On battery"));
+    }
+
     void OnPowerSourceChanged()
     {
         // Also sent when charging stops, which can happen at 99% with no further percentage change.
@@ -196,6 +222,7 @@ sealed class TrayApp : ApplicationContext
         _gpuCheck.Stop();
         // Checked once, a minute after unplugging, so the GPU gets time to fall asleep by itself.
         if (!mains) _gpuCheck.Start();
+        if (_settings.AutoSwitch) SwitchProfile(mains);
     }
 
     async void WarnIfGpuAwake()
@@ -238,6 +265,7 @@ sealed class TrayApp : ApplicationContext
             _controller.Changed -= WatchFullCharge;
             _gpuCheck.Dispose();
             _chargeCheck.Dispose();
+            _recorder.Dispose();
             _hotkeys.Unregister();
             if (_batteryNotice != 0) UnregisterPowerSettingNotification(_batteryNotice);
             _icon.Visible = false;
